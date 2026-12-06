@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # The CI workflow pins actions by commit SHA; keep the pins current.
+  # The workflows pin actions by commit SHA; keep the pins current.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -9,4 +9,19 @@ updates:
       prefix: ci
     groups:
       actions:
+        patterns: ["*"]
+
+  # Third-party Go dependencies live only in these modules.
+  - package-ecosystem: gomod
+    directories:
+      - "/"
+      - "/ws"
+      - "/proto"
+      - "/examples/observability"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      go:
         patterns: ["*"]
