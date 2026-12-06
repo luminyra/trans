@@ -33,9 +33,9 @@ func (w *discardWriter) Write(p []byte) (int, error) { return len(p), nil }
 func (w *discardWriter) WriteHeader(int)             {}
 
 var benchFile = &descriptorpb.FileDescriptorProto{
-	Name: new("jobs/v1/jobs.proto"), Package: new("jobs.v1"),
+	Name: new("orders/v1/orders.proto"), Package: new("orders.v1"),
 	Dependency: []string{"google/api/annotations.proto", "google/protobuf/timestamp.proto"},
-	Options:    &descriptorpb.FileOptions{JavaPackage: new("com.example.jobs"), GoPackage: new("example.com/jobs")},
+	Options:    &descriptorpb.FileOptions{JavaPackage: new("com.example.orders"), GoPackage: new("example.com/orders")},
 }
 
 func benchCall(context.Context, *descriptorpb.FileDescriptorProto, ...grpc.CallOption) (*descriptorpb.FileDescriptorProto, error) {
@@ -80,7 +80,7 @@ func BenchmarkRouteNotFound(b *testing.B) {
 func BenchmarkUnaryGET(b *testing.B) {
 	for _, n := range []int{0, 500} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			r := httptest.NewRequest("GET", "/v1/files/jobs.proto?package=jobs.v1&dependency=a&dependency=b&options.javaPackage=com.x&unknown=1", nil)
+			r := httptest.NewRequest("GET", "/v1/files/orders.proto?package=orders.v1&dependency=a&dependency=b&options.javaPackage=com.x&unknown=1", nil)
 			serveLoop(b, benchGateway(b, n), r)
 		})
 	}
@@ -93,13 +93,13 @@ func BenchmarkUnaryPOST(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		clear(w.h)
-		g.ServeHTTP(w, httptest.NewRequest("POST", "/v1/files/jobs.proto", strings.NewReader(string(body))))
+		g.ServeHTTP(w, httptest.NewRequest("POST", "/v1/files/orders.proto", strings.NewReader(string(body))))
 	}
 }
 
 func BenchmarkBindQuery(b *testing.B) {
-	r := httptest.NewRequest("GET", "/?package=jobs.v1&dependency=a&dependency=b&options.javaPackage=com.x&publicDependency=3&unknown=1", nil)
-	params := map[string]string{"name": "jobs.proto"}
+	r := httptest.NewRequest("GET", "/?package=orders.v1&dependency=a&dependency=b&options.javaPackage=com.x&publicDependency=3&unknown=1", nil)
+	params := map[string]string{"name": "orders.proto"}
 	rule, err := compileRule(benchFile.ProtoReflect().Descriptor(), "", "", []string{"name"})
 	if err != nil {
 		b.Fatal(err)
