@@ -1,0 +1,328 @@
+package trans
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+)
+
+// ServerStream binds a generated server-streaming RPC to a streaming HTTP
+// response, for clients that read a response body as it arrives, such as
+// fetch or curl. The request is bound as by [Unary].
+//
+// Each response is one line of newline-delimited JSON
+// (application/x-ndjson), {"result": ...}, flushed as it is sent. An error
+// before the first response is an ordinary HTTP error; a later one is a
+// final line {"error": ...} holding the body an HTTP error would have.
+// When the response, or its [ResponseBody] field, is a google.api.HttpBody,
+// the data of each response is written as is instead, with the media type
+// of the first, and a later error aborts the response.
+//
+// Options.UnaryTimeout does not apply; a Grpc-Timeout header bounds the call.
+// [Gateway.Shutdown] ends the stream with UNAVAILABLE.
+func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
+	pattern string,
+	open func(context.Context, Request, ...grpc.CallOption) (grpc.ServerStreamingClient[Out], error),
+	opts ...HTTPOption,
+) Binding {
+	return newHTTPBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(),
+		func(rt *httpRoute, g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
+			if err := rt.readBodyFirst(g, w, r); err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			ctx, cancel, err := unaryContext(r, 0)
+			if err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			defer cancel()
+			ctx, stopped := g.untilShutdown(ctx)
+			defer stopped()
+			req := Request(new(In))
+			if err := bindRequest(req, r, params, rt.rule); err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			stream, err := open(g.outgoing(ctx, r), req)
+			if err != nil {
+				g.WriteError(w, r, upstreamError(err, nil))
+				return
+			}
+			// Wait for the first response, so that an early error keeps its HTTP status.
+			msg, err := stream.Recv()
+			if err != nil && !errors.Is(err, io.EOF) {
+				g.WriteError(w, r, g.streamError(err, stream.Trailer()))
+				return
+			}
+			out := chunkWriter{w: w, rc: http.NewResponseController(w)}
+			if rt.rawResponse {
+				var contentType string
+				if err == nil {
+					contentType, _ = getHTTPBody(Response(msg).ProtoReflect(), rt.responseFields)
+				}
+				startRaw(w, contentType)
+			} else {
+				h := w.Header()
+				h.Del("Content-Length")
+				h.Set("Content-Type", "application/x-ndjson")
+				h.Set("Cache-Control", "no-cache")
+				h.Set("X-Content-Type-Options", "nosniff")
+				w.WriteHeader(http.StatusOK)
+			}
+			for err == nil {
+				_, data, encodeErr := rt.encode(Response(msg))
+				if encodeErr != nil {
+					err = status.Error(codes.Internal, "could not encode response")
+					break
+				}
+				if rt.rawResponse {
+					err = out.write(data)
+				} else {
+					err = out.line(`{"result":`, data)
+				}
+				if err != nil {
+					return // The client went away.
+				}
+				msg, err = stream.Recv()
+			}
+			switch {
+			case errors.Is(err, io.EOF), r.Context().Err() != nil: // Complete, or the client went away.
+			case rt.rawResponse:
+				// A raw body has no way to report an error, so do not end it
+				// as if it were complete.
+				panic(http.ErrAbortHandler)
+			default:
+				if _, _, body, ok := g.renderError(r, g.streamError(err, stream.Trailer())); ok {
+					_ = out.line(`{"error":`, body)
+				}
+			}
+		})
+}
+
+// untilShutdown returns a context that [Gateway.Shutdown] cancels as well.
+func (g *Gateway) untilShutdown(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(g.closing, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// streamError is upstreamError, except that a stream canceled by
+// Gateway.Shutdown is UNAVAILABLE.
+func (g *Gateway) streamError(err error, trailer metadata.MD) error {
+	if g.closing.Err() != nil && status.Code(err) == codes.Canceled {
+		return newHTTPStatusError(http.StatusServiceUnavailable)
+	}
+	return upstreamError(err, trailer)
+}
+
+// streamWriteTimeout bounds each write of a streaming response, so that a
+// client that stops reading cannot hold the stream forever, while
+// http.Server.WriteTimeout, which would end a long stream, does not apply.
+const streamWriteTimeout = 10 * time.Second
+
+// chunkWriter writes and flushes the parts of a streaming response.
+type chunkWriter struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+	b  []byte
+}
+
+func (s *chunkWriter) write(data []byte) error {
+	if err := s.rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	defer s.rc.SetWriteDeadline(time.Time{})
+	if _, err := s.w.Write(data); err != nil {
+		return err
+	}
+	if err := s.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+// line writes prefix, data and a closing brace as one line.
+func (s *chunkWriter) line(prefix string, data []byte) error {
+	s.b = append(append(append(append(s.b[:0], prefix...), data...), '}'), '\n')
+	return s.write(s.b)
+}
+
+// ClientStream binds a generated client-streaming RPC to an HTTP request
+// whose body carries the messages, and answers with the single response as
+// [Unary] does. [Body] is required and selects what each message is filled
+// from; path and query values are bound into every message.
+//
+// The body is newline-delimited JSON (application/x-ndjson or
+// application/jsonl), one message per line, or a single JSON message
+// (application/json). Options.MaxRequestBytes limits each JSON message.
+// When the body selects a google.api.HttpBody, the gateway streams the raw
+// upload in chunks of up to 64 KiB. Each chunk carries the request's media
+// type. The gateway applies no separate limit to the total upload size.
+//
+// Options.UnaryTimeout does not apply. http.Server.ReadTimeout bounds the
+// whole upload, so use ReadHeaderTimeout on servers that accept long uploads
+// and leave ReadTimeout unset.
+func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
+	pattern string,
+	open func(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[In, Out], error),
+	opts ...HTTPOption,
+) Binding {
+	opts = append(opts[:len(opts):len(opts)], HTTPOption{func(o *httpOptions) { o.requireBody = true }})
+	return newHTTPBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(),
+		func(rt *httpRoute, g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
+			if err := checkMediaType(r, rt.rule.rawBody, true); err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			ctx, cancel, err := unaryContext(r, 0)
+			if err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			defer cancel()
+			// Path and query values are bound into each message. Check them
+			// once before the call starts.
+			bare := *r
+			bare.Body = nil
+			if err := bindRequest(Request(new(In)), &bare, params, rt.rule); err != nil {
+				g.WriteError(w, r, err)
+				return
+			}
+			next := rt.messages(r, g.opts.maxRequestBytes())
+			stream, err := open(g.outgoing(ctx, r))
+			if err != nil {
+				g.WriteError(w, r, upstreamError(err, nil))
+				return
+			}
+			for {
+				req := Request(new(In))
+				more, err := next(req)
+				if err == nil && more {
+					err = bindRequest(req, &bare, params, rt.rule)
+				}
+				if err != nil {
+					cancel() // Abandon the call.
+					g.WriteError(w, r, err)
+					return
+				}
+				if !more {
+					break
+				}
+				if err := stream.Send(req); err != nil {
+					if errors.Is(err, io.EOF) {
+						break // The server ended the call; CloseAndRecv has its status.
+					}
+					g.WriteError(w, r, upstreamError(err, nil))
+					return
+				}
+			}
+			resp, err := stream.CloseAndRecv()
+			if err != nil {
+				g.WriteError(w, r, upstreamError(err, stream.Trailer()))
+				return
+			}
+			rt.writeResponse(g, w, r, Response(resp))
+		})
+}
+
+// rawChunk is the most data one message of a streamed HttpBody carries.
+const rawChunk = 64 << 10
+
+// messages returns a function that fills the next message from the body and
+// reports false when the body is exhausted.
+func (rt *httpRoute) messages(r *http.Request, limit int64) func(msg proto.Message) (bool, error) {
+	contentType := r.Header.Get("Content-Type")
+	if rt.rule.rawBody {
+		buf := make([]byte, rawChunk)
+		sent := false
+		return func(msg proto.Message) (bool, error) {
+			n, err := io.ReadFull(r.Body, buf)
+			switch {
+			case errors.Is(err, io.EOF) && sent:
+				return false, nil
+			case err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF):
+				return false, readError(err)
+			}
+			sent = true
+			setHTTPBody(msg.ProtoReflect(), rt.rule.bodyFields, contentType, bytes.Clone(buf[:n]))
+			return true, nil
+		}
+	}
+	if media, _, _ := mime.ParseMediaType(contentType); media != "application/x-ndjson" && media != "application/jsonl" {
+		done := false
+		return func(msg proto.Message) (bool, error) { // A single JSON message.
+			if done {
+				return false, nil
+			}
+			done = true
+			body := io.Reader(r.Body)
+			if limit > 0 {
+				body = io.LimitReader(body, limit+1)
+			}
+			raw, err := io.ReadAll(body)
+			switch {
+			case err != nil:
+				return false, readError(err)
+			case limit > 0 && int64(len(raw)) > limit:
+				return false, newHTTPStatusError(http.StatusRequestEntityTooLarge)
+			case len(bytes.TrimSpace(raw)) == 0:
+				return false, nil
+			}
+			return true, decodeJSON(msg, raw, rt.rule.bodyFields)
+		}
+	}
+	br := bufio.NewReaderSize(r.Body, 64<<10)
+	return func(msg proto.Message) (bool, error) {
+		for {
+			line, err := readLine(br, limit)
+			if len(bytes.TrimSpace(line)) > 0 {
+				return true, decodeJSON(msg, line, rt.rule.bodyFields)
+			}
+			switch {
+			case errors.Is(err, io.EOF):
+				return false, nil
+			case err != nil:
+				return false, err
+			}
+		}
+	}
+}
+
+// readLine reads one line of at most limit bytes, without its newline. A
+// non-positive limit allows any length.
+func readLine(br *bufio.Reader, limit int64) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if limit > 0 && int64(len(line)+len(chunk)) > limit+1 {
+			return nil, newHTTPStatusError(http.StatusRequestEntityTooLarge)
+		}
+		line = append(line, chunk...)
+		switch {
+		case err == nil:
+			return line[:len(line)-1], nil
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF):
+			return line, io.EOF
+		default:
+			return nil, readError(err)
+		}
+	}
+}
+
+func readError(err error) error {
+	return errors.Join(status.Error(codes.InvalidArgument, "could not read request body"), err)
+}

@@ -1,0 +1,437 @@
+package trans
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/textproto"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/stats"
+)
+
+// WebSocketStream connects WebSocket text messages to a bidirectional RPC.
+// CloseSend ends input while Recv continues to deliver responses. It is the
+// same type as ws.Stream.
+type WebSocketStream = interface {
+	Send([]byte) error
+	Recv() ([]byte, error)
+	CloseSend() error
+}
+
+// Emitter sends one Server-Sent Event with an optional event ID. It is the
+// same type as sse.Emitter.
+type Emitter = func(id string, data []byte) error
+
+// SSEServer runs one event subscription per request, such as
+// github.com/luminyra/trans/sse.Server. run sends the events; onError writes
+// an error that occurs before the response starts.
+type SSEServer interface {
+	Serve(w http.ResponseWriter, r *http.Request, run func(context.Context, Emitter) error, onError func(http.ResponseWriter, *http.Request, error))
+}
+
+// WebSocketServer upgrades browser connections and bridges them to an RPC
+// stream, such as github.com/luminyra/trans/ws.Server. onError writes a
+// rejected handshake.
+type WebSocketServer interface {
+	Serve(w http.ResponseWriter, r *http.Request, open func(context.Context) (WebSocketStream, error), onError func(http.ResponseWriter, *http.Request, error))
+}
+
+// Options configures a [Gateway] and the [Endpoint] that serves the same
+// services natively. [Endpoint.Gateway] shares the endpoint's options with
+// its gateway, so browser and native calls are handled and observed alike.
+type Options struct {
+	// Conn is the connection browser bindings call through, for example to
+	// reach a server in another process. Leave it nil to call the registered
+	// implementations in the same process, without a socket or protobuf
+	// encoding.
+	Conn grpc.ClientConnInterface
+
+	// SSE serves event subscriptions. Leave it unset to disable SSE bindings.
+	SSE SSEServer
+	// WebSocket serves bidirectional sessions. Leave it unset to disable WebSocket bindings.
+	WebSocket WebSocketServer
+	// UnaryInterceptors and StreamInterceptors wrap every call: NewEndpoint
+	// installs them on the native server, and in-process calls, which do
+	// not pass through a grpc.Server, run them as well. They run after the
+	// error filter.
+	UnaryInterceptors  []grpc.UnaryServerInterceptor
+	StreamInterceptors []grpc.StreamServerInterceptor
+	// StatsHandlers observe every call, for example to record metrics and
+	// traces: NewEndpoint installs them on the native server, and in-process
+	// calls report to them as a gRPC server would.
+	StatsHandlers []stats.Handler
+
+	// MaxRequestBytes limits the request body for Unary and ServerStream,
+	// and each JSON message for ClientStream. Exceeding it returns HTTP 413.
+	// Zero uses 4 MiB. A negative value removes this gateway limit.
+	// Raw client-streaming uploads use chunks of up to 64 KiB regardless of this setting.
+	MaxRequestBytes int64
+	// UnaryTimeout bounds each Unary call. A Grpc-Timeout request header may
+	// shorten it. Zero leaves calls bounded by the browser connection and
+	// any Grpc-Timeout header.
+	UnaryTimeout time.Duration
+	// CrossOrigin rejects cross-origin browser requests with unsafe methods,
+	// such as a form POST from another site, with HTTP 403 before they are
+	// routed. Nil uses the zero http.CrossOriginProtection, which trusts no
+	// other origin; supply one to add trusted origins or bypass patterns.
+	CrossOrigin *http.CrossOriginProtection
+	// AllowCrossOrigin turns the CrossOrigin check off, for gateways that
+	// authenticate every request with a header browsers do not send on
+	// their own, such as a bearer token.
+	AllowCrossOrigin bool
+
+	// ForwardHeaders lists additional request headers forwarded to the RPC
+	// as metadata, alongside Authorization and W3C Trace Context.
+	// Register rejects reserved and connection-level headers.
+	ForwardHeaders []string
+	// Propagate writes the trace context of the HTTP request's context into
+	// the RPC's metadata, so the RPC continues from the span that HTTP
+	// instrumentation started instead of from the incoming traceparent.
+	// When it writes any key, the forwarded Traceparent and Tracestate
+	// headers are dropped. Inject with the propagator your HTTP
+	// instrumentation uses; with github.com/luminyra/obs/telemetry:
+	//
+	//	Propagate: func(ctx context.Context, md trans.MetadataCarrier) {
+	//		ins.Propagator().Inject(ctx, md)
+	//	}
+	//
+	// otel.GetTextMapPropagator() injects nothing unless the application
+	// sets the global propagator.
+	//
+	// Nil forwards the incoming trace headers unchanged.
+	Propagate func(context.Context, MetadataCarrier)
+
+	// ErrorBody returns the JSON body for an error that ends a browser request
+	// before its response starts: routing, request binding, unary RPC
+	// errors, SSE errors before the first event and rejected WebSocket
+	// handshakes. The gateway encodes the returned value as JSON with
+	// e.Status, which the function may change. A nil function or result
+	// writes RFC 9457 problem details.
+	ErrorBody func(r *http.Request, e *Error) any
+}
+
+// ServerOptions returns the options that give a gRPC server the behavior of
+// in-process calls: errors filtered with PublicError, a panicking handler
+// recovered by failing only its RPC with codes.Internal (the panic and stack
+// are logged with slog.Default), then the interceptors and stats handlers in
+// o. NewEndpoint applies them; use ServerOptions with a server created
+// another way, such as grpc.NewServer, so native and in-process calls agree.
+func (o Options) ServerOptions() []grpc.ServerOption {
+	opts := []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(append([]grpc.UnaryServerInterceptor{publicUnary, recoverUnary}, o.UnaryInterceptors...)...),
+		grpc.ChainStreamInterceptor(append([]grpc.StreamServerInterceptor{publicStream, recoverStream}, o.StreamInterceptors...)...),
+	}
+	for _, h := range o.StatsHandlers {
+		opts = append(opts, grpc.StatsHandler(h))
+	}
+	return opts
+}
+
+const defaultMaxRequestBytes = 4 << 20
+
+func (o Options) maxRequestBytes() int64 {
+	if o.MaxRequestBytes == 0 {
+		return defaultMaxRequestBytes
+	}
+	return o.MaxRequestBytes
+}
+
+// Service describes the native installer and browser bindings for one gRPC service.
+type Service struct {
+	// Name is the fully qualified protobuf service name.
+	Name string
+	// Install registers Name on the supplied registrar after all checks pass.
+	// A gateway that calls a remote server through Options.Conn and has no
+	// local gRPC server does not need it.
+	Install func(grpc.ServiceRegistrar)
+	// Bindings are the browser routes installed with the native service.
+	Bindings []Binding
+}
+
+// Gateway registers gRPC services and serves their browser routes.
+// Register services before starting the native gRPC server.
+type Gateway struct {
+	server *grpc.Server // may be nil
+	conn   grpc.ClientConnInterface
+	local  *localConn // set when conn is nil
+	opts   Options
+	err    error // an invalid option, reported by Register
+
+	crossOrigin *http.CrossOriginProtection // nil when Options.AllowCrossOrigin is set
+	forward     []forwardKey                // forwarded headers, defaults first
+
+	mu       sync.Mutex // serializes Register
+	services map[string]struct{}
+	table    atomic.Pointer[routeTable]
+
+	requestMu sync.Mutex
+	active    int           // admitted requests still inside ServeHTTP
+	drained   chan struct{} // created when shutdown starts, closed when active reaches zero
+
+	closing    context.Context // canceled by Shutdown to end HTTP server streams
+	endStreams context.CancelFunc
+}
+
+// NewGateway creates a gateway that registers services on server. Browser
+// bindings call the implementations in-process, or through Options.Conn
+// when it is set. With an [Endpoint], use [Endpoint.Gateway] instead.
+//
+// server may be nil: the gateway then serves only browsers, calling the
+// implementations in-process, or only fronts the remote server at
+// Options.Conn, in which case services need no Install function.
+func NewGateway(server *grpc.Server, opts Options) *Gateway {
+	g := &Gateway{server: server, conn: opts.Conn, opts: opts, services: make(map[string]struct{})}
+	g.closing, g.endStreams = context.WithCancel(context.Background())
+	if !opts.AllowCrossOrigin {
+		g.crossOrigin = cmp.Or(opts.CrossOrigin, new(http.CrossOriginProtection))
+	}
+	g.forward = slices.Clone(defaultForwardKeys)
+	for _, h := range opts.ForwardHeaders {
+		if err := checkForwardHeader(h); err != nil {
+			g.err = err
+			break
+		}
+		f := newForwardKey(h)
+		if !slices.Contains(g.forward, f) {
+			g.forward = append(g.forward, f)
+		}
+	}
+	if c, ok := g.conn.(*grpc.ClientConn); ok && c == nil {
+		g.conn = nil // a nil *grpc.ClientConn also means in-process
+	}
+	if g.conn == nil {
+		g.local = newLocalConn(opts)
+	}
+	return g
+}
+
+// Conn returns the connection generated clients use: Options.Conn, or an
+// in-process connection to the registered services.
+// A nil gateway returns nil, so generated code reaches Register's error.
+func (g *Gateway) Conn() grpc.ClientConnInterface {
+	switch {
+	case g == nil:
+		return nil
+	case g.conn != nil:
+		return g.conn
+	default:
+		return g.local
+	}
+}
+
+// Register validates the entire service before installing its routes and native RPCs.
+func (g *Gateway) Register(s Service) error {
+	if g == nil {
+		return errors.New("trans: nil gateway")
+	}
+	if g.err != nil {
+		return g.err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s.Name == "" {
+		return errors.New("trans: service requires a name")
+	}
+	if s.Install == nil && (g.local != nil || g.server != nil) {
+		return fmt.Errorf("trans: service %s requires an installer", s.Name)
+	}
+	_, installed := g.services[s.Name]
+	if g.server != nil {
+		_, native := g.server.GetServiceInfo()[s.Name]
+		installed = installed || native
+	}
+	if installed {
+		return fmt.Errorf("trans: service %s already registered", s.Name)
+	}
+	for _, b := range s.Bindings {
+		switch b.adapter {
+		case sseAdapter:
+			if g.opts.SSE == nil {
+				return fmt.Errorf("trans: %s requires an SSE server", s.Name)
+			}
+		case webSocketAdapter:
+			if g.opts.WebSocket == nil {
+				return fmt.Errorf("trans: %s requires a WebSocket server", s.Name)
+			}
+		}
+	}
+
+	// Build new route entries separately so a later conflict discards the whole batch.
+	current := g.table.Load()
+	if current == nil {
+		current = new(routeTable)
+	}
+	next := make([]Binding, 0, len(s.Bindings))
+	for _, b := range s.Bindings {
+		if b.err != nil {
+			return fmt.Errorf("trans: %s for %s: %w", strings.TrimSpace(b.method+" "+b.path), s.Name, b.err)
+		}
+		if b.method == "" || b.handle == nil {
+			return fmt.Errorf("trans: invalid binding for %s", s.Name)
+		}
+		for _, group := range [][]Binding{current.routes, next} {
+			for _, other := range group {
+				if b.method == other.method && b.pattern.Overlaps(other.pattern) {
+					return fmt.Errorf("trans: %s %s for %s conflicts with %s for %s",
+						b.method, b.path, s.Name, other.path, other.service)
+				}
+			}
+		}
+		b.service = s.Name
+		next = append(next, b)
+	}
+	// Install first: if it panics, no route points at a missing service.
+	switch {
+	case g.local != nil:
+		s.Install(recordingRegistrar{server: g.server, local: g.local})
+	case g.server != nil:
+		s.Install(g.server)
+	}
+	g.table.Store(current.with(next))
+	g.services[s.Name] = struct{}{}
+	return nil
+}
+
+// forwardKey pairs a header's canonical form, the key of http.Header, with
+// its metadata key, so that requests look headers up without allocating.
+type forwardKey struct{ header, metadata string }
+
+func newForwardKey(name string) forwardKey {
+	return forwardKey{header: textproto.CanonicalMIMEHeaderKey(name), metadata: strings.ToLower(name)}
+}
+
+var defaultForwardKeys = []forwardKey{
+	newForwardKey("Authorization"), newForwardKey("Traceparent"), newForwardKey("Tracestate"),
+}
+
+func (g *Gateway) outgoing(ctx context.Context, r *http.Request) context.Context {
+	return outgoingContext(ctx, r, g.forward, g.opts.Propagate)
+}
+
+// MetadataCarrier gives gRPC metadata the Get, Set and Keys methods of a
+// text map carrier, such as OpenTelemetry's propagation.TextMapCarrier, for
+// [Options.Propagate].
+type MetadataCarrier metadata.MD
+
+// Get returns the first value of key.
+func (c MetadataCarrier) Get(key string) string {
+	if v := metadata.MD(c).Get(key); len(v) > 0 {
+		return v[0]
+	}
+	return ""
+}
+
+// Set replaces the values of key with value.
+func (c MetadataCarrier) Set(key, value string) { metadata.MD(c).Set(key, value) }
+
+// Keys returns the keys in the carrier.
+func (c MetadataCarrier) Keys() []string { return slices.Collect(maps.Keys(c)) }
+
+func outgoingContext(ctx context.Context, r *http.Request, keys []forwardKey, propagate func(context.Context, MetadataCarrier)) context.Context {
+	md, _ := metadata.FromOutgoingContext(ctx) // A copy; callers keep their own metadata.
+	for _, key := range keys {
+		v := r.Header[key.header]
+		if len(v) == 0 {
+			continue
+		}
+		if md == nil {
+			md = make(metadata.MD, len(keys))
+		}
+		md[key.metadata] = v
+	}
+	// HTTP instrumentation may already have started a child of the inbound
+	// traceparent. Make that active span the RPC's parent on both transports.
+	if propagate != nil {
+		carrier := make(MetadataCarrier)
+		propagate(ctx, carrier)
+		if len(carrier) > 0 {
+			if md == nil {
+				md = make(metadata.MD, len(carrier))
+			}
+			md.Delete("traceparent")
+			md.Delete("tracestate") // A propagator omits an empty state.
+			maps.Copy(md, carrier)
+		}
+	}
+	if md == nil {
+		return ctx // Nothing to forward; cancellation already flows through ctx.
+	}
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+// checkForwardHeader rejects headers that are not valid metadata keys or
+// that describe the HTTP connection rather than the request.
+func checkForwardHeader(name string) error {
+	key := strings.ToLower(name)
+	valid := key != ""
+	for i := range len(key) {
+		c := key[i]
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.')
+	}
+	switch {
+	case !valid:
+		return fmt.Errorf("trans: invalid forwarded header %q", name)
+	case strings.HasPrefix(key, "grpc-"), strings.HasSuffix(key, "-bin"):
+		return fmt.Errorf("trans: reserved forwarded header %q", name)
+	}
+	switch key {
+	case "connection", "keep-alive", "proxy-connection", "te", "transfer-encoding", "upgrade",
+		"host", "content-length", "content-type", "cookie", "user-agent":
+		return fmt.Errorf("trans: forwarded header %q is not request metadata", name)
+	}
+	return nil
+}
+
+// Shutdown rejects new browser requests with 503, drains the SSE and
+// WebSocket servers, ends HTTP server streams with UNAVAILABLE, and waits
+// for requests in progress until ctx expires.
+// It does not stop the gRPC server or the HTTP server that mounts the
+// gateway; their owners shut them down afterwards.
+func (g *Gateway) Shutdown(ctx context.Context) error {
+	g.requestMu.Lock()
+	if g.drained == nil {
+		g.drained = make(chan struct{})
+		if g.active == 0 {
+			close(g.drained)
+		}
+	}
+	drained := g.drained
+	g.requestMu.Unlock()
+	g.endStreams()
+	type shutdowner interface{ Shutdown(context.Context) error }
+	var servers []shutdowner
+	if s, ok := g.opts.SSE.(shutdowner); ok {
+		servers = append(servers, s)
+	}
+	if s, ok := g.opts.WebSocket.(shutdowner); ok {
+		servers = append(servers, s)
+	}
+	var wg sync.WaitGroup
+	errList := make([]error, len(servers))
+	for i, s := range servers {
+		wg.Go(func() { errList[i] = s.Shutdown(ctx) })
+	}
+	wg.Wait()
+	// Check drained first: when the last request finished just as ctx
+	// expired, the drain succeeded and Shutdown reports no timeout.
+	select {
+	case <-drained:
+	default:
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return errors.Join(errList...)
+}

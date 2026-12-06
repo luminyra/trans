@@ -1,0 +1,59 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+
+      - name: Install Buf
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.76.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      # Formatting, go mod tidy, go vet, race tests with the coverage gate in
+      # all four modules, the Protobuf lint and descriptor check, then the
+      # observability example built and tested with GOWORK=off from its own
+      # go.mod, as a user would run it.
+      - name: Check
+        run: make check | tee "$RUNNER_TEMP/check.txt"
+
+      - name: Install as an external consumer
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GONOPROXY: github.com/luminyra/trans
+        run: |
+          cd "$(mktemp -d)"
+          go mod init example.com/consumer
+          go get github.com/luminyra/trans github.com/luminyra/trans/sse github.com/luminyra/trans/ws
+          go build github.com/luminyra/trans github.com/luminyra/trans/sse github.com/luminyra/trans/ws
+          GOBIN="$PWD/bin" go install github.com/luminyra/trans/proto/cmd/protoc-gen-go-trans@latest
+
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo '### Statement coverage'
+            echo
+            awk '/^== / { module = $2 } /^coverage:/ { printf "    %-6s %s\n", module, $2 }' "$RUNNER_TEMP/check.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
