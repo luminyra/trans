@@ -1,7 +1,7 @@
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
-github.com/luminyra/trans v0.1.0 h1:0+9SguqFBzx4cczME8Dm4Tfwwz2CZWsLpIA63ndUvc8=
-github.com/luminyra/trans v0.1.0/go.mod h1:7JBCvMP3JmF+vHEi241U0hWfssGnAMVElWUcVLVhHuE=
+github.com/luminyra/trans v0.1.1 h1:Ok+2oNFvmyRsJUraGV1GY3oW5yD/v3RdFxmFHXuIkdY=
+github.com/luminyra/trans v0.1.1/go.mod h1:M5MYPlFARj/kKVsK8WH4IcMqtoai54+ZJKE44XoWd40=
 google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 h1:gCcQH4NWwNzKNSZECKA7HFLmPqPzLjpi1wdn/9jHybE=
 google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972/go.mod h1:T2EZt+uhefg9Jhmovc6NLhtwf6cJnFAk1UDcWG5zS9k=
 google.golang.org/protobuf v1.36.12 h1:pJOKDDOyeXErUroCihFAd5LQuwXBSpVnKGrj5o/fwxc=
