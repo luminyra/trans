@@ -1,0 +1,53 @@
+package ws
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestEnqueueWaitsForAvailableSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input := make(chan frame, 1)
+		input <- frame{data: []byte("first")}
+		done := make(chan error, 1)
+		go func() {
+			done <- enqueue(t.Context(), input, frame{data: []byte("second")}, 250*time.Millisecond)
+		}()
+		synctest.Sleep(100 * time.Millisecond)
+		select {
+		case err := <-done:
+			t.Fatalf("enqueue finished with a full queue: %v", err)
+		default:
+		}
+		if got := string((<-input).data); got != "first" {
+			t.Fatalf("first message = %q", got)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := string((<-input).data); got != "second" {
+			t.Fatalf("second message = %q", got)
+		}
+	})
+}
+
+func TestEnqueueCancellationWhileFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		input := make(chan frame, 1)
+		input <- frame{data: []byte("first")}
+		done := make(chan error, 1)
+		go func() {
+			done <- enqueue(ctx, input, frame{data: []byte("second")}, 250*time.Millisecond)
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("enqueue = %v", err)
+		}
+	})
+}

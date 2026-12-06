@@ -1,0 +1,320 @@
+// Package sse serves cancellable UTF-8 Server-Sent Event subscriptions over
+// net/http. It uses only the standard library and works with any router;
+// github.com/luminyra/trans uses it for the SSE bindings of gRPC services.
+//
+// [Server.Serve] runs one subscription: the callback sends events with an
+// [Emitter] until it returns or the client goes away. The server delays the
+// response briefly so that an early error can still be returned as an HTTP
+// error, sends heartbeat comments while the stream is idle, and drains active
+// subscriptions on [Server.Shutdown].
+package sse
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// Server manages active subscriptions. Its zero value is ready to use.
+// Configure timeouts before serving.
+type Server struct {
+	// WriteTimeout bounds each frame write. A non-positive value uses 10 seconds.
+	WriteTimeout time.Duration
+	// InitialResponseDelay bounds how long an idle stream waits before it
+	// flushes a comment. Zero uses 250 milliseconds. A negative value waits
+	// for the callback to send an event or return.
+	InitialResponseDelay time.Duration
+	// HeartbeatInterval is the idle time between comment frames on an open
+	// stream. Zero uses 15 seconds. A negative value disables heartbeats.
+	HeartbeatInterval time.Duration
+	// Logger receives errors after the stream starts. Nil uses slog.Default.
+	Logger   *slog.Logger
+	mu       sync.Mutex
+	active   map[*subscription]struct{}
+	draining bool
+	done     chan struct{}
+}
+type subscription struct{ cancel context.CancelFunc }
+
+// Emitter sends a UTF-8 event with an optional event ID. It is a type alias,
+// so the same function type can be named by packages that do not import sse.
+type Emitter = func(id string, data []byte) error
+
+// Serve runs one GET subscription. The callback sends complete UTF-8 events
+// serially and must honor cancellation. An empty ID omits the event ID. The
+// callback must finish using send before returning. An idle stream starts
+// with a comment after InitialResponseDelay, then receives periodic comments
+// while idle. An error before the response starts, including the 503 for a
+// subscription that arrives during Shutdown, is passed to onError; nil writes
+// RFC 9457 problem details. Rejections have an HTTPStatus() int method. Once
+// streaming starts, errors end the response.
+// The request context carries outgoing metadata.
+func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.Context, Emitter) error, onError func(http.ResponseWriter, *http.Request, error)) {
+	ctx, cancel := context.WithCancel(r.Context())
+	sub := &subscription{cancel}
+	s.mu.Lock()
+	if s.draining {
+		s.mu.Unlock()
+		cancel()
+		if onError != nil {
+			onError(w, r, statusError(http.StatusServiceUnavailable))
+			return
+		}
+		writeProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE")
+		return
+	}
+	if s.active == nil {
+		s.active = make(map[*subscription]struct{})
+	}
+	s.active[sub] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.active, sub)
+		if s.draining && len(s.active) == 0 {
+			close(s.done)
+		}
+		s.mu.Unlock()
+	}()
+
+	committed := false
+	var lastWrite time.Time
+	var writerMu sync.Mutex
+	var frame []byte // guarded by writerMu, reused for every event
+	controller := http.NewResponseController(w)
+	timeout := s.WriteTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	initialDelay := s.InitialResponseDelay
+	if initialDelay == 0 {
+		initialDelay = 250 * time.Millisecond
+	}
+	heartbeat := s.HeartbeatInterval
+	if heartbeat == 0 {
+		heartbeat = 15 * time.Second
+	}
+
+	var timer *time.Timer
+	switch {
+	case initialDelay > 0:
+		timer = time.NewTimer(initialDelay)
+	case heartbeat > 0:
+		// The first successful event starts the heartbeat timer.
+		timer = time.NewTimer(0)
+		timer.Stop()
+	}
+	if timer != nil {
+		defer timer.Stop()
+	}
+
+	// Only one writer may set deadlines and flush at a time.
+	writeFrame := func(frame []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := controller.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+			return err
+		}
+		defer controller.SetWriteDeadline(time.Time{})
+		if !committed {
+			headers(w)
+			committed = true
+		}
+		if _, err := w.Write(frame); err != nil {
+			return err
+		}
+		if err := controller.Flush(); err != nil {
+			return err
+		}
+		if heartbeat > 0 {
+			lastWrite = time.Now()
+			timer.Reset(heartbeat)
+		} else if timer != nil {
+			timer.Stop()
+		}
+		return nil
+	}
+	send := func(id string, data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !utf8.Valid(data) || !utf8.ValidString(id) || strings.ContainsAny(id, "\x00\r\n") {
+			return errors.New("sse: invalid event ID or UTF-8 data")
+		}
+		writerMu.Lock()
+		defer writerMu.Unlock()
+		frame = appendEvent(frame[:0], id, data)
+		err := writeFrame(frame)
+		if cap(frame) > maxRetainedFrame {
+			frame = nil // do not hold on to one unusually large event
+		}
+		return err
+	}
+
+	var commentErr error
+	err := func() error {
+		if timer == nil {
+			return run(ctx, send)
+		}
+		stop, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
+
+				writerMu.Lock()
+				if ctx.Err() == nil {
+					switch {
+					case !committed && initialDelay > 0:
+						commentErr = writeFrame([]byte(": connected\n\n"))
+					case !lastWrite.IsZero() && time.Since(lastWrite) >= heartbeat:
+						// An event may have reset the timer while we waited for the lock.
+						commentErr = writeFrame([]byte(":\n\n"))
+					}
+				}
+				writerMu.Unlock()
+				if commentErr != nil {
+					cancel()
+					return
+				}
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-done
+		}()
+		return run(ctx, send)
+	}()
+	if commentErr != nil {
+		err = commentErr
+	}
+	if committed {
+		if err != nil && (commentErr != nil || ctx.Err() == nil) {
+			logger := s.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.ErrorContext(ctx, "SSE subscription ended", "error", err)
+		}
+		return
+	}
+	if err == nil {
+		headers(w)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if onError != nil {
+		onError(w, r, err)
+		return
+	}
+	writeProblem(w, http.StatusInternalServerError, "INTERNAL")
+}
+
+// statusError is a rejection with an HTTP status.
+type statusError int
+
+func (e statusError) Error() string   { return http.StatusText(int(e)) }
+func (e statusError) HTTPStatus() int { return int(e) }
+
+// writeProblem writes an RFC 9457 problem in the format the trans gateway
+// uses for its own errors.
+func writeProblem(w http.ResponseWriter, status int, code string) {
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	text := http.StatusText(status)
+	_ = json.MarshalWrite(w, struct {
+		Title  string `json:"title"`
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+		Code   string `json:"code"`
+	}{text, status, text, code})
+	_, _ = io.WriteString(w, "\n")
+}
+
+// maxRetainedFrame is the largest frame buffer kept for the next event.
+const maxRetainedFrame = 64 << 10
+
+// appendEvent appends one event frame: an optional id line, a data line per
+// line of data, and a blank line.
+func appendEvent(b []byte, id string, data []byte) []byte {
+	if id != "" {
+		b = append(b, "id: "...)
+		b = append(b, id...)
+		b = append(b, '\n')
+	}
+	for {
+		line, rest, more := splitLine(data)
+		b = append(b, "data: "...)
+		b = append(b, line...)
+		b = append(b, '\n')
+		if !more {
+			break
+		}
+		data = rest
+	}
+	return append(b, '\n')
+}
+
+func headers(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+}
+
+func splitLine(data []byte) (line, rest []byte, more bool) {
+	end := bytes.IndexAny(data, "\r\n")
+	if end < 0 {
+		return data, nil, false
+	}
+	next := end + 1
+	if data[end] == '\r' && next < len(data) && data[next] == '\n' {
+		next++
+	}
+	return data[:end], data[next:], true
+}
+
+// Drain stops accepting new subscriptions and cancels active ones.
+func (s *Server) Drain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining {
+		return
+	}
+	s.draining = true
+	s.done = make(chan struct{})
+	if len(s.active) == 0 {
+		close(s.done)
+	}
+	for sub := range s.active {
+		sub.cancel()
+	}
+}
+
+// Shutdown drains the server and waits for handlers to exit until ctx expires.
+// It can be called multiple times, including after a previous timeout.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.Drain()
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
