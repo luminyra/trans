@@ -1,0 +1,31 @@
+name: luminyra-jaeger-demo
+
+x-demo: &demo
+  build:
+    context: ../../..
+    dockerfile: examples/observability/jaeger/Dockerfile
+
+services:
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:${JAEGER_UI_PORT:-16686}:16686"
+
+  backend:
+    <<: *demo
+    command: ["backend"]
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+    depends_on:
+      - jaeger
+
+  gateway:
+    <<: *demo
+    command: ["gateway"]
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      GRPC_TARGET: backend:9090
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:8080"

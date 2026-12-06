@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package trans.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/luminyra/trans/proto/trans/v1;transv1";
+
+// SSEBinding exposes a server-streaming RPC as a GET event stream.
+message SSEBinding {
+  // Absolute route. A {field} segment binds a scalar field of the request.
+  string path = 1;
+  // Optional string response field containing the stable event ID.
+  string id_field = 2;
+  // Optional string request field populated from Last-Event-ID.
+  string resume_field = 3;
+}
+
+// WebSocketBinding exposes a bidirectional RPC on a static GET upgrade route.
+message WebSocketBinding {
+  // Absolute route without variables.
+  string path = 1;
+}
+
+extend google.protobuf.MethodOptions {
+  SSEBinding sse = 55281;
+  WebSocketBinding ws = 55282;
+}
