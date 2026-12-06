@@ -6,6 +6,12 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The root module, `sse`, `ws` and `proto` are versioned independently; each entry
 names the module it affects when that is not the root module.
 
+## [Unreleased]
+
+### Security
+
+- `ws`: requires gorilla/websocket at commit e064f32 (2025-03-19), which fixes GO-2026-6278, a weak random source for client mask keys in v1.5.3. Gorilla has not tagged a release with the fix. Also requires golang.org/x/net 0.63.0.
+
 ## [0.1.1] - 2026-12-06
 
 Released as `v0.1.1` and `proto/v0.1.1`. `sse` and `ws` are unchanged.
