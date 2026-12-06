@@ -218,17 +218,19 @@ func ExampleOptions_propagate() {
 			md.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 		},
 	})
+	impl := health.NewServer()
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	err := gw.Register(trans.Service{
 		Name:     "grpc.health.v1.Health",
-		Install:  func(s grpc.ServiceRegistrar) { healthpb.RegisterHealthServer(s, health.NewServer()) },
-		Bindings: []trans.Binding{trans.Unary("GET /healthz", client.Check)},
+		Install:  func(s grpc.ServiceRegistrar) { healthpb.RegisterHealthServer(s, impl) },
+		Bindings: []trans.Binding{trans.Unary("GET /v1/health/{service}", client.Check)},
 	})
 	if err != nil {
 		panic(err)
 	}
 
-	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/healthz", nil))
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/health/orders.v1.OrderService", nil))
 	// Output:
 	// traceparent: [00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01]
 }
