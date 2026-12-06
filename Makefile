@@ -28,7 +28,7 @@ define in_modules
 		cd "$$module"; pkgs=./...; local=; \
 		case "$$module" in \
 			.) local=sse ;; \
-			proto) pkgs=./cmd/...; local=". sse" ;; \
+			proto) pkgs="./cmd/... ./internal/..."; local=". sse" ;; \
 		esac; \
 		if [ -n "$$local" ]; then \
 			modfile="$$tmp/$$(basename "$$(pwd)").mod"; \
