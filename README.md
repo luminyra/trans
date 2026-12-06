@@ -473,7 +473,7 @@ correlate logs with traces on these routes, wrap the router with
 ## How it works
 
 <p align="center">
-  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2" alt="HTTP/JSON, SSE and WebSocket requests reach one service through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
+  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=3"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=3" alt="HTTP/JSON, SSE and WebSocket requests reach one service through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
 </p>
 
 - **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
