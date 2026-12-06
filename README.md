@@ -44,11 +44,11 @@ go run ./examples/health
 ```
 
 ```text
-GET /v1/health/jobs -> 200 {"status":"SERVING"}
-GET /v1/health/billing -> 404 {"title":"Not Found","status":404,"detail":"unknown service","code":"NOT_FOUND"}
+GET /v1/health/orders.v1.OrderService -> 200 {"status":"SERVING"}
+GET /v1/health/missing -> 404 {"title":"Not Found","status":404,"detail":"unknown service","code":"NOT_FOUND"}
 ```
 
-The handler binds `{service}` to the Protobuf request. The service reports `jobs` as healthy and returns gRPC `NOT_FOUND` for `billing`. See the [executable registration example](example_test.go) for the same flow in an HTTP handler test.
+The handler binds `{service}` to the Protobuf request. The service reports `orders.v1.OrderService` as healthy and returns gRPC `NOT_FOUND` for the unregistered name `missing`. See the [executable registration example](example_test.go) for the same flow in an HTTP handler test.
 
 For the HTTP binding and streaming guides, see the [trans documentation](https://luminyra.dev/en/docs/trans/).
 
@@ -67,34 +67,73 @@ Put the Go binary directory (`go env GOBIN`, or `$(go env GOPATH)/bin` when `GOB
 
 ### 1. Annotate the contract
 
-In a module named `example.com/jobs`, save this contract as `jobs/v1/jobs.proto`. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
+In a module named `example.com/shop`, save this contract as `orders/v1/orders.proto`. The [runnable order service](https://github.com/luminyra/srv/tree/main/examples/service) implements these RPCs. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
 
 ```proto
 syntax = "proto3";
 
-package jobs.v1;
+package orders.v1;
 
 import "google/api/annotations.proto";
+import "google/api/httpbody.proto";
 import "trans/v1/binding.proto";
 
-option go_package = "example.com/jobs/gen/go/jobs/v1;jobsv1";
+option go_package = "example.com/shop/gen/go/orders/v1;ordersv1";
 
-message GetJobRequest { string id = 1; }
-message Job { string id = 1; }
-message WatchJobsRequest { string after = 1; }
-message JobEvent { string cursor = 1; }
-message ChatMessage { string text = 1; }
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order) {
+    option (google.api.http) = {get: "/v1/orders/{id}"};
+  }
 
-service JobService {
-  rpc GetJob(GetJobRequest) returns (Job) {
-    option (google.api.http) = {get: "/v1/jobs/{id}"};
+  rpc ListOrders(ListOrdersRequest) returns (stream Order) {
+    option (google.api.http) = {get: "/v1/orders"};
+    option (trans.v1.sse) = {
+      path: "/v1/orders:events"
+      id_field: "id"
+      resume_field: "after"
+    };
   }
-  rpc WatchJobs(WatchJobsRequest) returns (stream JobEvent) {
-    option (trans.v1.sse) = {path: "/v1/jobs:watch", id_field: "cursor", resume_field: "after"};
+
+  rpc CreateOrders(stream CreateOrderRequest) returns (CreateOrdersResponse) {
+    option (google.api.http) = {post: "/v1/orders:batchCreate", body: "*"};
   }
-  rpc Chat(stream ChatMessage) returns (stream ChatMessage) {
-    option (trans.v1.ws) = {path: "/v1/chat"};
+
+  rpc OrderSession(stream CreateOrderRequest) returns (stream Order) {
+    option (trans.v1.ws) = {path: "/v1/orders:session"};
   }
+
+  rpc InspectShipmentLabel(stream google.api.HttpBody) returns (InspectShipmentLabelResponse) {
+    option (google.api.http) = {post: "/v1/shipments:inspectLabel", body: "*"};
+  }
+
+  rpc ExportOrders(ListOrdersRequest) returns (stream google.api.HttpBody) {
+    option (google.api.http) = {get: "/v1/orders:export"};
+  }
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message ListOrdersRequest {
+  string after = 1;
+}
+
+message Order {
+  string id = 1;
+  string sku = 2;
+}
+
+message CreateOrderRequest {
+  string sku = 1;
+}
+
+message CreateOrdersResponse {
+  int32 count = 1;
+}
+
+message InspectShipmentLabelResponse {
+  int32 bytes = 1;
 }
 ```
 
@@ -130,15 +169,15 @@ plugins:
 Generate the code and resolve its Go imports, including the annotation packages:
 
 ```sh
-buf generate --path jobs/v1/jobs.proto
+buf generate --path orders/v1/orders.proto
 go mod tidy
 ```
 
-The file `gen/go/jobs/v1/jobs_trans.pb.go` contains `RegisterJobServiceTrans`. Import `example.com/jobs/gen/go/jobs/v1` as `jobsv1` to register your implementation.
+The file `gen/go/orders/v1/orders_trans.pb.go` contains `RegisterOrderServiceTrans`. Import `example.com/shop/gen/go/orders/v1` as `ordersv1` to register your implementation.
 
 ### 3. Register and serve
 
-The example contract uses both streaming adapters. Add them to the application with `go get github.com/luminyra/trans/sse github.com/luminyra/trans/ws`. Here `impl` is your implementation of the generated `jobsv1.JobServiceServer` interface.
+The example contract uses both streaming adapters. Add them to the application with `go get github.com/luminyra/trans/sse github.com/luminyra/trans/ws`. Here `impl` is your implementation of the generated `ordersv1.OrderServiceServer` interface.
 
 ```go
 endpoint := trans.NewEndpoint(":9090", trans.Options{
@@ -146,7 +185,7 @@ endpoint := trans.NewEndpoint(":9090", trans.Options{
 	WebSocket: &ws.Server{},
 })
 gw := endpoint.Gateway()
-if err := jobsv1.RegisterJobServiceTrans(gw, impl); err != nil {
+if err := ordersv1.RegisterOrderServiceTrans(gw, impl); err != nil {
 	return err
 }
 web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second}
@@ -189,17 +228,18 @@ shows the complete setup with `obs` and `obs/telemetry`.
 The generated `Register<Service>Trans` is a thin call to `Gateway.Register`, so you can also write it yourself, for example without Buf or for a service you do not own:
 
 ```go
-client := jobsv1.NewJobServiceClient(gw.Conn())
+client := ordersv1.NewOrderServiceClient(gw.Conn())
 err := gw.Register(trans.Service{
-	Name:    "jobs.v1.JobService",
-	Install: func(s grpc.ServiceRegistrar) { jobsv1.RegisterJobServiceServer(s, impl) },
+	Name:    "orders.v1.OrderService",
+	Install: func(s grpc.ServiceRegistrar) { ordersv1.RegisterOrderServiceServer(s, impl) },
 	Bindings: []trans.Binding{
-		trans.Unary("GET /v1/jobs/{id}", client.GetJob),
-		trans.Unary("POST /v1/jobs", client.CreateJob, trans.Body("*")),
-		trans.ServerStream("GET /v1/jobs/{id}/log", client.TailLog),
-		trans.ClientStream("POST /v1/jobs/{id}/files", client.UploadFile, trans.Body("*")),
-		trans.SSE("GET /v1/jobs:watch", client.WatchJobs, (*jobsv1.JobEvent).GetCursor, trans.Resume("after")),
-		trans.WebSocket("GET /v1/chat", client.Chat),
+		trans.Unary("GET /v1/orders/{id}", client.GetOrder),
+		trans.ServerStream("GET /v1/orders", client.ListOrders),
+		trans.SSE("GET /v1/orders:events", client.ListOrders, (*ordersv1.Order).GetId, trans.Resume("after")),
+		trans.ClientStream("POST /v1/orders:batchCreate", client.CreateOrders, trans.Body("*")),
+		trans.WebSocket("GET /v1/orders:session", client.OrderSession),
+		trans.ClientStream("POST /v1/shipments:inspectLabel", client.InspectShipmentLabel, trans.Body("*")),
+		trans.ServerStream("GET /v1/orders:export", client.ExportOrders),
 	},
 })
 ```
@@ -250,13 +290,13 @@ What a browser sees depends on the error the service returns:
 
 | The service returns | The browser receives |
 | --- | --- |
-| `status.Error(codes.NotFound, "job 42 not found")` | 404 with that message |
+| `status.Error(codes.NotFound, "order 42 not found")` | 404 with that message |
 | A [`luminyra/errs`](https://github.com/luminyra/errs) error with `trans.Status` and `errs.Public` | The matching status with the public message |
 | An ordinary internal error, such as `errors.New("database offline")` | 500 with a generic message. Log the cause in your service or interceptor if you need it for diagnosis. |
 
 `trans.PublicError` applies these rules in `Endpoint` and in-process calls. When `Options.Conn` reaches a server that is not a trans `Endpoint`, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
 
-By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"job 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
+By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
 
 ```go
 type apiError struct {
@@ -287,20 +327,20 @@ Use `trans.Reason(domain, name)` as an attribute on an `errs.New` or
 their own attributes:
 
 ```go
-var reasonEntryNotFound = trans.Reason("journal.example.com", "ENTRY_NOT_FOUND")
+var reasonOrderNotFound = trans.Reason("orders.example.com", "ORDER_NOT_FOUND")
 
 func lookup(id string) error {
 	return errs.New("lookup returned no rows",
 		trans.Status(codes.NotFound),
-		errs.Public.Attr("entry not found"),
-		reasonEntryNotFound,
+		errs.Public.Attr("order not found"),
+		reasonOrderNotFound,
 	)
 }
 ```
 
 The native RPC returns `NOT_FOUND` with a `google.rpc.ErrorInfo` containing
 that domain and reason. The gateway returns HTTP 404 and sets the Problem
-Details `type` to `https://journal.example.com/problems/entry-not-found`.
+Details `type` to `https://orders.example.com/problems/order-not-found`.
 The URI comes from the domain and the lowercase, hyphenated reason. Keep
 both identifiers stable when changing the display message. The gateway
 also exposes public gRPC details in the HTTP `details` array.
@@ -316,7 +356,7 @@ package-level variables and a typo fails at startup. An existing public gRPC
 
 HTTP and SSE bindings share one set of rules. Each path segment matches a proto field name first, then its JSON name, so `options.java_package` and `options.javaPackage` are the same field.
 
-- Path values win over query values: `/v1/jobs/42?id=99` sends `id=42`.
+- Path values win over query values: `/v1/orders/42?id=99` sends `id=42`.
 - The query may set nested scalars, repeated scalars (`?tags=a&tags=b`) and map entries (`labels[env]=prod`). Unknown parameters are ignored.
 - HTTP 400 is returned for an invalid value, a non-repeated field or map key set twice, the same field set by both names, a message set together with its own fields, or two members of one oneof.
 - `body: "*"` fills the request from the body and path; `body: "field"` decodes only that field and lets the query fill the rest. `response_body` selects a nested response field.
@@ -330,7 +370,7 @@ A client-streaming RPC reads its request body as newline-delimited JSON (`applic
 Each write of a streaming response must finish within 10 seconds, and `http.Server.WriteTimeout` does not end the stream.
 
 ```sh
-printf '{"line":"a"}\n{"line":"b"}\n' | curl -H 'Content-Type: application/x-ndjson' --data-binary @- localhost:8080/v1/jobs/42/files
+printf '{"sku":"SKU-TEA"}\n{"sku":"SKU-MUG"}\n' | curl -H 'Content-Type: application/x-ndjson' --data-binary @- localhost:8080/v1/orders:batchCreate
 ```
 
 ### Send and receive raw bodies
@@ -346,11 +386,11 @@ Raw uploads may use any media type except the three that HTML forms send cross-s
 A WebSocket client that offers the `protobuf` subprotocol (`trans.ProtobufSubprotocol`) exchanges each message as one binary frame in the Protobuf wire format, which is smaller and faster to parse than ProtoJSON. Other clients keep ProtoJSON text frames. In both modes an empty text frame half-closes the request stream, and a frame of the other kind closes the session with 1003.
 
 ```js
-const socket = new WebSocket("wss://example.com/v1/chat", ["protobuf"]);
+const socket = new WebSocket("wss://example.com/v1/orders:session", ["protobuf"]);
 socket.binaryType = "arraybuffer";
-socket.onmessage = (e) => console.log(ChatMessage.decode(new Uint8Array(e.data)));
+socket.onmessage = (e) => console.log(Order.decode(new Uint8Array(e.data)));
 socket.onopen = () => {
-  socket.send(ChatMessage.encode({ text: "hi" }).finish());
+  socket.send(CreateOrderRequest.encode({ sku: "SKU-TEA" }).finish());
   socket.send(""); // Half-close.
 };
 ```
@@ -421,9 +461,9 @@ mux.HandleFunc("GET /v1/orders/{id}/events", func(w http.ResponseWriter, r *http
 
 ```go
 sessions := &ws.Server{}
-mux.HandleFunc("GET /v1/chat", func(w http.ResponseWriter, r *http.Request) {
+mux.HandleFunc("GET /v1/orders:status", func(w http.ResponseWriter, r *http.Request) {
 	sessions.Serve(w, r, func(ctx context.Context) (ws.Stream, error) {
-		return chat.Join(ctx) // Send([]byte) error, Recv() ([]byte, error), CloseSend() error
+		return orders.StatusStream(ctx) // Send([]byte) error, Recv() ([]byte, error), CloseSend() error
 	}, nil)
 })
 ```
@@ -437,10 +477,10 @@ correlate logs with traces on these routes, wrap the router with
 ## How it works
 
 <p align="center">
-  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2" alt="HTTP/JSON, SSE and WebSocket requests reach JobService through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
+  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2" alt="HTTP/JSON, SSE and WebSocket requests reach one service through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
 </p>
 
-- **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"job 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
+- **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
 - **Media types.** A request with a JSON body must send `Content-Type: application/json` or another `+json` type, and a client stream may also send `application/x-ndjson` or `application/jsonl`; anything else, including no `Content-Type`, gets HTTP 415. Raw `HttpBody` uploads reject the form media types instead.
 - **Cross-origin requests.** Before routing, the gateway runs `http.CrossOriginProtection` and answers 403 to a cross-origin browser request with an unsafe method, so forms and `no-cors` requests from other sites do not reach the RPC, even one without a body. Set `Options.CrossOrigin` to trust other origins, or `Options.AllowCrossOrigin` when every request carries a bearer token instead of cookies.
 - **Panics.** `NewEndpoint`, `Options.ServerOptions` and in-process calls recover a panicking handler, fail only that RPC with `INTERNAL`, and log the panic and stack with `slog.Default()`.

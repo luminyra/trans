@@ -41,7 +41,6 @@ func main() {
 }
 
 func serve(ctx context.Context) (err error) {
-	// region: tracing
 	tp := sdktrace.NewTracerProvider()
 	ins := telemetry.New(telemetry.WithTracerProvider(tp))
 	logger := slog.New(telemetry.LogMiddleware()(slog.NewJSONHandler(os.Stdout, nil)))
@@ -55,7 +54,6 @@ func serve(ctx context.Context) (err error) {
 	}
 	rpc := grpc.NewServer(opts.ServerOptions()...)
 	gw := trans.NewGateway(rpc, opts)
-	// endregion
 
 	handler, err := newHandler(gw, ins, logger)
 	if err != nil {
@@ -90,7 +88,7 @@ func serve(ctx context.Context) (err error) {
 // HTTP handler of the application.
 func newHandler(gw *trans.Gateway, ins *telemetry.Instruments, logger *slog.Logger) (http.Handler, error) {
 	service := &healthService{Server: health.NewServer(), logger: logger}
-	service.SetServingStatus("orders", healthpb.HealthCheckResponse_SERVING)
+	service.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	err := gw.Register(trans.Service{
 		Name: healthpb.Health_ServiceDesc.ServiceName,

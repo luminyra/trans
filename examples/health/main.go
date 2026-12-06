@@ -1,4 +1,4 @@
-// Command health serves the standard gRPC health service to browsers as
+// Command health checks OrderService through the standard gRPC health service over
 // HTTP/JSON, calling the implementation in-process, and then shuts the
 // gateway and the gRPC server down in order.
 package main
@@ -23,13 +23,12 @@ func main() {
 	// The example registers the health service itself, so it uses a plain
 	// grpc.Server rather than an Endpoint, which serves its own. Options
 	// leaves Conn nil, so browser calls reach the implementation in-process.
-	// region: register
 	opts := trans.Options{UnaryTimeout: 5 * time.Second}
 	server := grpc.NewServer(opts.ServerOptions()...)
 	gw := trans.NewGateway(server, opts)
 
 	impl := health.NewServer()
-	impl.SetServingStatus("jobs", healthpb.HealthCheckResponse_SERVING)
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	if err := gw.Register(trans.Service{
 		Name:     "grpc.health.v1.Health",
@@ -38,12 +37,11 @@ func main() {
 	}); err != nil {
 		log.Fatal(err)
 	}
-	// endregion
 
 	// httptest keeps the example self-contained: it picks a free port and
 	// the program exits after two requests. A service uses http.Server.
 	web := httptest.NewServer(gw)
-	for _, path := range []string{"/v1/health/jobs", "/v1/health/billing"} {
+	for _, path := range []string{"/v1/health/orders.v1.OrderService", "/v1/health/missing"} {
 		res, err := http.Get(web.URL + path)
 		if err != nil {
 			log.Fatal(err)

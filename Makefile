@@ -83,7 +83,7 @@ bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... > "$$root/bench.txt" && cat "$$root/bench.txt";,.)
 
 examples: ## Run the public examples and the programs under examples/
-	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';)
+	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';,$(MODULES) examples/observability)
 	$(call in_modules,$(GO) run ./examples/health;,.)
 
 proto: ## Lint the annotations and check the committed descriptor

@@ -31,10 +31,10 @@ func check() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	ctx, span := tp.Tracer("health-client").Start(ctx, "check orders")
+	ctx, span := tp.Tracer("health-client").Start(ctx, "check OrderService health")
 	defer span.End()
 	response, err := healthpb.NewHealthClient(conn).Check(ctx,
-		&healthpb.HealthCheckRequest{Service: "orders"})
+		&healthpb.HealthCheckRequest{Service: "orders.v1.OrderService"})
 	if err != nil {
 		return err
 	}

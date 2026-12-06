@@ -34,7 +34,7 @@ func backend(ctx context.Context, ins *telemetry.Instruments, logger *slog.Logge
 	opts := trans.Options{StatsHandlers: []stats.Handler{ins.GRPCServerHandler()}}
 	server := grpc.NewServer(opts.ServerOptions()...)
 	service := &healthService{Server: health.NewServer(), logger: logger}
-	service.SetServingStatus("orders", healthpb.HealthCheckResponse_SERVING)
+	service.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(server, service)
 
 	done := make(chan error, 1)

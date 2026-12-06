@@ -42,7 +42,7 @@ func TestHTTPToRPCTrace(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest("GET", "/v1/health/orders", nil)
+			req := httptest.NewRequest("GET", "/v1/health/orders.v1.OrderService", nil)
 			if tc.parent != "" {
 				req.Header.Set("traceparent", tc.parent)
 			}

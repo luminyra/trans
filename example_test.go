@@ -25,12 +25,14 @@ import (
 // Register<Service>Trans functions build the same Service value.
 func ExampleGateway_Register() {
 	gw := trans.NewGateway(nil, trans.Options{})
+	impl := health.NewServer()
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	err := gw.Register(trans.Service{
 		Name:    "grpc.health.v1.Health",
-		Install: func(s grpc.ServiceRegistrar) { healthpb.RegisterHealthServer(s, health.NewServer()) },
+		Install: func(s grpc.ServiceRegistrar) { healthpb.RegisterHealthServer(s, impl) },
 		Bindings: []trans.Binding{
-			trans.Unary("GET /healthz", client.Check),
+			trans.Unary("GET /v1/health/{service}", client.Check),
 		},
 	})
 	if err != nil {
@@ -38,11 +40,11 @@ func ExampleGateway_Register() {
 	}
 
 	w := httptest.NewRecorder()
-	gw.ServeHTTP(w, httptest.NewRequest("GET", "/healthz?service=", nil))
+	gw.ServeHTTP(w, httptest.NewRequest("GET", "/v1/health/orders.v1.OrderService", nil))
 	fmt.Println(w.Code, w.Body.String())
 
 	w = httptest.NewRecorder()
-	gw.ServeHTTP(w, httptest.NewRequest("GET", "/healthz?service=jobs", nil))
+	gw.ServeHTTP(w, httptest.NewRequest("GET", "/v1/health/missing", nil))
 	fmt.Println(w.Code, w.Header().Get("Content-Type"))
 	// Output:
 	// 200 {"status":"SERVING"}
@@ -51,15 +53,15 @@ func ExampleGateway_Register() {
 
 // Declare reasons as package-level variables so an invalid one panics at
 // startup rather than on the first failing request.
-var reasonEntryNotFound = trans.Reason("journal.example.com", "ENTRY_NOT_FOUND")
+var reasonOrderNotFound = trans.Reason("orders.example.com", "ORDER_NOT_FOUND")
 
 // Give an errs error its gRPC status, public message and business reason.
 // The gateway turns the reason into the Problem Details type.
 func ExampleReason() {
 	err := errs.New("lookup returned no rows",
 		trans.Status(codes.NotFound),
-		errs.Public.Attr("entry not found"),
-		reasonEntryNotFound,
+		errs.Public.Attr("order not found"),
+		reasonOrderNotFound,
 	)
 
 	st := status.Convert(trans.PublicError(err))
@@ -69,8 +71,8 @@ func ExampleReason() {
 	trans.NewGateway(nil, trans.Options{}).WriteError(w, httptest.NewRequest("GET", "/", nil), err)
 	fmt.Print(w.Code, " ", w.Body.String())
 	// Output:
-	// NotFound entry not found
-	// 404 {"type":"https://journal.example.com/problems/entry-not-found","title":"Not Found","status":404,"detail":"entry not found","code":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ENTRY_NOT_FOUND","domain":"journal.example.com"}]}
+	// NotFound order not found
+	// 404 {"type":"https://orders.example.com/problems/order-not-found","title":"Not Found","status":404,"detail":"order not found","code":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ORDER_NOT_FOUND","domain":"orders.example.com"}]}
 }
 
 // Answer browser errors in an existing product's {code, message} shape.
@@ -135,7 +137,7 @@ func ExampleNewEndpoint() {
 func ExampleServerStream() {
 	gw := trans.NewGateway(nil, trans.Options{})
 	impl := health.NewServer()
-	impl.SetServingStatus("jobs", healthpb.HealthCheckResponse_SERVING)
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	err := gw.Register(trans.Service{
 		Name:     "grpc.health.v1.Health",
@@ -148,7 +150,7 @@ func ExampleServerStream() {
 	web := httptest.NewServer(gw)
 	defer web.Close()
 
-	res, err := http.Get(web.URL + "/v1/health/jobs:watch")
+	res, err := http.Get(web.URL + "/v1/health/orders.v1.OrderService:watch")
 	if err != nil {
 		panic(err)
 	}
@@ -156,7 +158,7 @@ func ExampleServerStream() {
 	lines := bufio.NewScanner(res.Body)
 	lines.Scan()
 	fmt.Println(res.Header.Get("Content-Type"), lines.Text())
-	impl.SetServingStatus("jobs", healthpb.HealthCheckResponse_NOT_SERVING)
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_NOT_SERVING)
 	lines.Scan()
 	fmt.Println(lines.Text())
 	// Output:
@@ -170,7 +172,7 @@ func ExampleOptions_conn() {
 	// The remote process; here a loopback server for the example.
 	remote := grpc.NewServer()
 	impl := health.NewServer()
-	impl.SetServingStatus("jobs", healthpb.HealthCheckResponse_SERVING)
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(remote, impl)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -195,7 +197,7 @@ func ExampleOptions_conn() {
 	}
 
 	w := httptest.NewRecorder()
-	gw.ServeHTTP(w, httptest.NewRequest("GET", "/v1/health/jobs", nil))
+	gw.ServeHTTP(w, httptest.NewRequest("GET", "/v1/health/orders.v1.OrderService", nil))
 	fmt.Println(w.Code, w.Body.String())
 	// Output:
 	// 200 {"status":"SERVING"}
@@ -238,7 +240,7 @@ func ExampleSSE() {
 	events := &sse.Server{HeartbeatInterval: -1}
 	gw := trans.NewGateway(nil, trans.Options{SSE: events})
 	impl := health.NewServer()
-	impl.SetServingStatus("jobs", healthpb.HealthCheckResponse_SERVING)
+	impl.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
 	err := gw.Register(trans.Service{
 		Name:    "grpc.health.v1.Health",
@@ -259,7 +261,7 @@ func ExampleSSE() {
 	if err != nil {
 		panic(err)
 	}
-	req.Header.Set("Last-Event-ID", "jobs")
+	req.Header.Set("Last-Event-ID", "orders.v1.OrderService")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		panic(err)
