@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/luminyra/trans/internal/fieldpath"
+	"github.com/luminyra/trans/proto/internal/fieldpath"
 	transv1 "github.com/luminyra/trans/proto/trans/v1"
 	"github.com/luminyra/trans/route"
 	"google.golang.org/genproto/googleapis/api/annotations"
