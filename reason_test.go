@@ -25,13 +25,13 @@ import (
 )
 
 func TestBusinessReasonPublicMapping(t *testing.T) {
-	const domain = "journal.example.com"
-	want := &errdetails.ErrorInfo{Domain: domain, Reason: "ENTRY_NOT_FOUND"}
+	const domain = "orders.example.com"
+	want := &errdetails.ErrorInfo{Domain: domain, Reason: "ORDER_NOT_FOUND"}
 	err := errs.Wrap(errors.New("private storage error"), "private database lookup",
-		Status(codes.NotFound), errs.Public.Attr("entry not found"), Reason(domain, want.Reason))
+		Status(codes.NotFound), errs.Public.Attr("order not found"), Reason(domain, want.Reason))
 	public := PublicError(err)
 	st := status.Convert(public)
-	if st.Code() != codes.NotFound || st.Message() != "entry not found" {
+	if st.Code() != codes.NotFound || st.Message() != "order not found" {
 		t.Fatalf("public status = %v", st)
 	}
 	details := st.Details()
@@ -45,7 +45,7 @@ func TestBusinessReasonPublicMapping(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	(*Gateway)(nil).WriteError(w, nil, public)
-	const wantType = "https://journal.example.com/problems/entry-not-found"
+	const wantType = "https://orders.example.com/problems/order-not-found"
 	if err := json.Unmarshal(w.Body.Bytes(), &roundTrip); err != nil || w.Code != 404 || roundTrip.Type != wantType || len(roundTrip.Details) != 1 {
 		t.Fatalf("HTTP = %d %s (decode error %v), want 404 and type %q", w.Code, w.Body, err, wantType)
 	}
@@ -68,7 +68,7 @@ func detailInfo(detail any) *errdetails.ErrorInfo {
 }
 
 func TestBusinessReasonPreservesTransportStatus(t *testing.T) {
-	want := &errdetails.ErrorInfo{Domain: "journal.example.com", Reason: "IMPORT_FAILED"}
+	want := &errdetails.ErrorInfo{Domain: "orders.example.com", Reason: "PAYMENT_DECLINED"}
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -82,7 +82,7 @@ func TestBusinessReasonPreservesTransportStatus(t *testing.T) {
 		{"already filtered handshake", PublicError(handshakeError(http.StatusMethodNotAllowed)), codes.Unimplemented, http.StatusMethodNotAllowed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := errs.Wrap(tc.err, "private import context", Reason(want.Domain, want.Reason))
+			err := errs.Wrap(tc.err, "private payment context", Reason(want.Domain, want.Reason))
 			public := PublicError(err)
 			st := status.Convert(public)
 			details := st.Details()
@@ -99,7 +99,7 @@ func TestBusinessReasonPreservesTransportStatus(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil {
 				t.Fatal(err)
 			}
-			if w.Code != tc.http || problem.Type != "https://journal.example.com/problems/import-failed" ||
+			if w.Code != tc.http || problem.Type != "https://orders.example.com/problems/payment-declined" ||
 				len(problem.Details) != 1 || strings.Contains(w.Body.String(), "private") {
 				t.Fatalf("HTTP = %d %s", w.Code, w.Body)
 			}
@@ -108,23 +108,23 @@ func TestBusinessReasonPreservesTransportStatus(t *testing.T) {
 }
 
 func TestBusinessReasonWithExistingStatus(t *testing.T) {
-	const domain = "journal.example.com"
+	const domain = "orders.example.com"
 	annotate := func(err error) error {
-		return errs.Wrap(err, "private context", Reason(domain, "ENTRY_NOT_FOUND"))
+		return errs.Wrap(err, "private context", Reason(domain, "ORDER_NOT_FOUND"))
 	}
-	preexisting := &errdetails.ErrorInfo{Domain: domain, Reason: "COLLECTION_NOT_FOUND"}
-	statusWithDetails, err := status.New(codes.NotFound, "collection not found").WithDetails(
-		&errdetails.ResourceInfo{ResourceType: "journal"}, preexisting)
+	preexisting := &errdetails.ErrorInfo{Domain: domain, Reason: "CUSTOMER_NOT_FOUND"}
+	statusWithDetails, err := status.New(codes.NotFound, "customer not found").WithDetails(
+		&errdetails.ResourceInfo{ResourceType: "order"}, preexisting)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain := status.Error(codes.NotFound, "entry not found")
+	plain := status.Error(codes.NotFound, "order not found")
 	for _, tc := range []struct {
 		name, reason string
 		source       error
 		count        int
 	}{
-		{name: "annotates a native status", source: annotate(plain), count: 1, reason: "ENTRY_NOT_FOUND"},
+		{name: "annotates a native status", source: annotate(plain), count: 1, reason: "ORDER_NOT_FOUND"},
 		{name: "keeps an explicit ErrorInfo and other details", source: annotate(statusWithDetails.Err()), count: 2, reason: preexisting.Reason},
 		{name: "masks an untrusted upstream even with a wrapper", source: upstreamError(annotate(plain), nil), count: 0},
 	} {
@@ -151,7 +151,7 @@ func TestBusinessReasonWithExistingStatus(t *testing.T) {
 
 func TestUnmarkedHTTPStatusHidesBusinessReason(t *testing.T) {
 	source := errs.Wrap(handshakeError(http.StatusUnsupportedMediaType), "private handshake",
-		Reason("journal.example.com", "IMPORT_FAILED"))
+		Reason("orders.example.com", "PAYMENT_DECLINED"))
 	// Even a status that already carries ErrorInfo must be filtered at this boundary.
 	err := upstreamError(PublicError(source), nil)
 	w := httptest.NewRecorder()
@@ -172,14 +172,14 @@ func TestUnmarkedHTTPStatusHidesBusinessReason(t *testing.T) {
 
 func TestInvalidReasonPanics(t *testing.T) {
 	for _, tc := range []struct{ domain, name string }{
-		{"journal.example.com/private", "ENTRY_NOT_FOUND"},
-		{"localhost", "ENTRY_NOT_FOUND"},
-		{"journal.example.com.", "ENTRY_NOT_FOUND"},
-		{"Journal.example.com", "ENTRY_NOT_FOUND"},
-		{"journal.example.com", "entry-not-found"},
-		{"journal.example.com", "EntryNotFound"},
-		{"journal.example.com", strings.Repeat("A", 64)},
-		{strings.Repeat("a.", 127) + "com", "ENTRY_NOT_FOUND"},
+		{"orders.example.com/private", "ORDER_NOT_FOUND"},
+		{"localhost", "ORDER_NOT_FOUND"},
+		{"orders.example.com.", "ORDER_NOT_FOUND"},
+		{"Orders.example.com", "ORDER_NOT_FOUND"},
+		{"orders.example.com", "order-not-found"},
+		{"orders.example.com", "OrderNotFound"},
+		{"orders.example.com", strings.Repeat("A", 64)},
+		{strings.Repeat("a.", 127) + "com", "ORDER_NOT_FOUND"},
 	} {
 		func() {
 			defer func() {
@@ -193,9 +193,9 @@ func TestInvalidReasonPanics(t *testing.T) {
 }
 
 func TestBusinessReasonAcrossGRPC(t *testing.T) {
-	const domain, name = "journal.example.com", "ENTRY_NOT_FOUND"
+	const domain, name = "orders.example.com", "ORDER_NOT_FOUND"
 	business := errs.New("private storage lookup", Status(codes.NotFound),
-		errs.Public.Attr("entry missing"), Reason(domain, name))
+		errs.Public.Attr("order missing"), Reason(domain, name))
 	for _, tc := range []struct {
 		name        string
 		endpoint    bool
@@ -203,7 +203,7 @@ func TestBusinessReasonAcrossGRPC(t *testing.T) {
 		wantMessage string
 		wantDetails int
 	}{
-		{"trans Endpoint", true, "https://journal.example.com/problems/entry-not-found", "entry missing", 1},
+		{"trans Endpoint", true, "https://orders.example.com/problems/order-not-found", "order missing", 1},
 		{"unmarked gRPC server", false, "", "Not Found", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,10 +234,10 @@ func TestBusinessReasonAcrossGRPC(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_, err = (echoClient{conn}).Unary(ctx, wrapperspb.String("entry"))
+			_, err = (echoClient{conn}).Unary(ctx, wrapperspb.String("order"))
 			st := status.Convert(err)
 			details := st.Details()
-			if st.Code() != codes.NotFound || st.Message() != "entry missing" || len(details) != 1 {
+			if st.Code() != codes.NotFound || st.Message() != "order missing" || len(details) != 1 {
 				t.Fatalf("native gRPC status = %v", st)
 			}
 			info, ok := details[0].(*errdetails.ErrorInfo)
@@ -246,7 +246,7 @@ func TestBusinessReasonAcrossGRPC(t *testing.T) {
 			}
 
 			gateway := localEchoHTTP(t, Options{Conn: conn})
-			w := serve(gateway, httptest.NewRequestWithContext(ctx, http.MethodGet, "/echo/entry", nil))
+			w := serve(gateway, httptest.NewRequestWithContext(ctx, http.MethodGet, "/echo/order", nil))
 			var problem struct {
 				Type    string
 				Detail  string
