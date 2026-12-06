@@ -67,7 +67,7 @@ Put the Go binary directory (`go env GOBIN`, or `$(go env GOPATH)/bin` when `GOB
 
 ### 1. Annotate the contract
 
-In a module named `example.com/shop`, save this contract as `orders/v1/orders.proto`. The [runnable order service](https://github.com/luminyra/srv/tree/main/examples/service) implements these RPCs. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
+In a module named `example.com/shop`, save this three-RPC contract as `orders/v1/orders.proto`. It queries a single order, lists orders as a stream, and creates orders over a WebSocket session. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
 
 ```proto
 syntax = "proto3";
@@ -75,7 +75,6 @@ syntax = "proto3";
 package orders.v1;
 
 import "google/api/annotations.proto";
-import "google/api/httpbody.proto";
 import "trans/v1/binding.proto";
 
 option go_package = "example.com/shop/gen/go/orders/v1;ordersv1";
@@ -94,20 +93,8 @@ service OrderService {
     };
   }
 
-  rpc CreateOrders(stream CreateOrderRequest) returns (CreateOrdersResponse) {
-    option (google.api.http) = {post: "/v1/orders:batchCreate", body: "*"};
-  }
-
   rpc OrderSession(stream CreateOrderRequest) returns (stream Order) {
     option (trans.v1.ws) = {path: "/v1/orders:session"};
-  }
-
-  rpc InspectShipmentLabel(stream google.api.HttpBody) returns (InspectShipmentLabelResponse) {
-    option (google.api.http) = {post: "/v1/shipments:inspectLabel", body: "*"};
-  }
-
-  rpc ExportOrders(ListOrdersRequest) returns (stream google.api.HttpBody) {
-    option (google.api.http) = {get: "/v1/orders:export"};
   }
 }
 
@@ -122,20 +109,19 @@ message ListOrdersRequest {
 message Order {
   string id = 1;
   string sku = 2;
+  string customer = 3;
+  int32 quantity = 4;
+  string status = 5;
 }
 
 message CreateOrderRequest {
   string sku = 1;
-}
-
-message CreateOrdersResponse {
-  int32 count = 1;
-}
-
-message InspectShipmentLabelResponse {
-  int32 bytes = 1;
+  string customer = 2;
+  int32 quantity = 3;
 }
 ```
+
+The [full service contract](https://github.com/luminyra/srv/blob/main/examples/service/orders/v1/orders.proto) also supports client-streaming batch creation, raw shipment label uploads, and CSV downloads.
 
 | Entry point | Annotation |
 | --- | --- |
@@ -236,10 +222,7 @@ err := gw.Register(trans.Service{
 		trans.Unary("GET /v1/orders/{id}", client.GetOrder),
 		trans.ServerStream("GET /v1/orders", client.ListOrders),
 		trans.SSE("GET /v1/orders:events", client.ListOrders, (*ordersv1.Order).GetId, trans.Resume("after")),
-		trans.ClientStream("POST /v1/orders:batchCreate", client.CreateOrders, trans.Body("*")),
 		trans.WebSocket("GET /v1/orders:session", client.OrderSession),
-		trans.ClientStream("POST /v1/shipments:inspectLabel", client.InspectShipmentLabel, trans.Body("*")),
-		trans.ServerStream("GET /v1/orders:export", client.ExportOrders),
 	},
 })
 ```
@@ -369,9 +352,16 @@ A client-streaming RPC reads its request body as newline-delimited JSON (`applic
 
 Each write of a streaming response must finish within 10 seconds, and `http.Server.WriteTimeout` does not end the stream.
 
+With the [full order service](https://github.com/luminyra/srv/tree/main/examples/service) running locally, create two pending orders in one upload.
+
 ```sh
-printf '{"sku":"SKU-TEA"}\n{"sku":"SKU-MUG"}\n' | curl -H 'Content-Type: application/x-ndjson' --data-binary @- localhost:8080/v1/orders:batchCreate
+printf '%s\n' '{"sku":"SKU-TEA","customer":"alice","quantity":2}' \
+  '{"sku":"SKU-MUG","customer":"bob","quantity":1}' |
+  curl -fsS -H 'Content-Type: application/x-ndjson' --data-binary @- \
+    http://127.0.0.1:8080/v1/orders:batchCreate
 ```
+
+The response is `{"count":2}`.
 
 ### Send and receive raw bodies
 
@@ -381,16 +371,22 @@ Streams work the same way: a client-streaming RPC receives an upload in 64 KiB `
 
 Raw uploads may use any media type except the three that HTML forms send cross-site without a preflight (`application/x-www-form-urlencoded`, `multipart/form-data` and `text/plain`), and must not omit `Content-Type`.
 
+The full order service accepts up to 1 MiB per shipment label at
+`POST /v1/shipments:uploadLabel`. It retains the latest file in memory and
+returns its media type and byte count in `contentType` and `sizeBytes`. `GET /v1/orders:export` streams
+CSV with the header `id,customer,sku,quantity,status`.
+
 ### Send binary Protobuf over WebSocket
 
 A WebSocket client that offers the `protobuf` subprotocol (`trans.ProtobufSubprotocol`) exchanges each message as one binary frame in the Protobuf wire format, which is smaller and faster to parse than ProtoJSON. Other clients keep ProtoJSON text frames. In both modes an empty text frame half-closes the request stream, and a frame of the other kind closes the session with 1003.
 
 ```js
-const socket = new WebSocket("wss://example.com/v1/orders:session", ["protobuf"]);
+// Order and CreateOrderRequest are generated Protobuf codecs.
+const socket = new WebSocket("ws://127.0.0.1:8080/v1/orders:session", ["protobuf"]);
 socket.binaryType = "arraybuffer";
 socket.onmessage = (e) => console.log(Order.decode(new Uint8Array(e.data)));
 socket.onopen = () => {
-  socket.send(CreateOrderRequest.encode({ sku: "SKU-TEA" }).finish());
+  socket.send(CreateOrderRequest.encode({ sku: "SKU-TEA", customer: "alice", quantity: 2 }).finish());
   socket.send(""); // Half-close.
 };
 ```
