@@ -33,7 +33,7 @@ var (
 // Reason panics if the pair is invalid, like regexp.MustCompile, so declare
 // reasons as package-level variables where a typo fails at startup:
 //
-//	var errEntryNotFound = trans.Reason("journal.example.com", "ENTRY_NOT_FOUND")
+//	var errOrderNotFound = trans.Reason("orders.example.com", "ORDER_NOT_FOUND")
 func Reason(domain, name string) slog.Attr {
 	if !validReason(domain, name) {
 		panic(fmt.Sprintf("trans: invalid reason %q in domain %q", name, domain))
