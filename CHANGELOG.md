@@ -6,7 +6,9 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The root module, `sse`, `ws` and `proto` are versioned independently; each entry
 names the module it affects when that is not the root module.
 
-## [Unreleased]
+## [ws 0.1.1] - 2026-12-06
+
+Released as `ws/v0.1.1`. The other modules are unchanged.
 
 ### Security
 
