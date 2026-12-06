@@ -6,12 +6,14 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The root module, `sse`, `ws` and `proto` are versioned independently; each entry
 names the module it affects when that is not the root module.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-06
+
+Released as `v0.1.1` and `proto/v0.1.1`. `sse` and `ws` are unchanged.
 
 ### Changed
 
 - Requires gRPC 1.85.0, golang.org/x/net 0.63.0 and genproto 2026-12-02, the versions `obs/telemetry` uses.
-- `proto`: protoc-gen-go-trans keeps its own copy of the field path lookup instead of importing the root module's `internal/fieldpath`, so a root release can no longer break the generator. Requires genproto 2026-12-02.
+- `proto`: protoc-gen-go-trans keeps its own copy of the field path lookup instead of importing the root module's `internal/fieldpath`, so a root release can no longer break the generator. Requires trans 0.1.1 and genproto 2026-12-02.
 
 ## [0.1.0] - 2026-12-06
 
