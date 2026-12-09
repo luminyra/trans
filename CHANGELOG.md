@@ -13,6 +13,11 @@ names the module it affects when that is not the root module.
 - Added the standard-library-only `veto` dependency. `Public` maps its validation errors to HTTP 400 with `google.rpc.BadRequest` field details.
 - `ReadJSON` calls the destination's `Validate() error` method after successful decoding and returns its error unchanged.
 
+### Planned for rpc/v0.2.0
+
+- Validate unary requests and each received stream message when they implement `Validate() error`. Application interceptors run first.
+- Report veto errors as `InvalidArgument` with one `google.rpc.BadRequest` detail. Ordinary validation errors follow the existing public error filter.
+
 ## [rest 0.1.1] - 2026-12-09
 
 Released as `rest/v0.1.1`.
