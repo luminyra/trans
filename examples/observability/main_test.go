@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/luminyra/obs/telemetry"
-	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rest"
+	"github.com/luminyra/trans/rpc"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
@@ -28,21 +29,21 @@ func TestHTTPToRPCTrace(t *testing.T) {
 			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 			defer tp.Shutdown(t.Context())
 			ins := telemetry.New(telemetry.WithTracerProvider(tp))
-			opts := trans.Options{
-				StatsHandlers: []stats.Handler{ins.GRPCServerHandler()},
-				Propagate: func(ctx context.Context, md trans.MetadataCarrier) {
+			opts := rest.Options{
+				RPC: rpc.Options{StatsHandlers: []stats.Handler{ins.GRPCServerHandler()}},
+				Propagate: func(ctx context.Context, md rpc.MetadataCarrier) {
 					ins.Propagator().Inject(ctx, md)
 				},
 			}
-			rpc := grpc.NewServer(opts.ServerOptions()...)
-			defer rpc.Stop()
+			server := grpc.NewServer(opts.RPC.ServerOptions()...)
+			defer server.Stop()
 			var logs bytes.Buffer
 			logger := slog.New(telemetry.LogMiddleware()(slog.NewJSONHandler(&logs, nil)))
-			handler, err := newHandler(trans.NewGateway(rpc, opts), ins, logger)
+			handler, err := newHandler(rest.New(server, opts), ins, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest("GET", "/v1/health/orders", nil)
+			req := httptest.NewRequest("GET", "/v1/health/orders.v1.OrderService", nil)
 			if tc.parent != "" {
 				req.Header.Set("traceparent", tc.parent)
 			}

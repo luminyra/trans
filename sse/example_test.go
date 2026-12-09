@@ -16,10 +16,10 @@ import (
 func ExampleServer_Serve() {
 	events := &sse.Server{HeartbeatInterval: -1}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/clock", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/orders/42/events", func(w http.ResponseWriter, r *http.Request) {
 		events.Serve(w, r, func(ctx context.Context, emit sse.Emitter) error {
-			for i := range 3 {
-				if err := emit(strconv.Itoa(i+1), fmt.Appendf(nil, `{"tick":%d}`, i+1)); err != nil {
+			for i, status := range []string{"created", "paid", "shipped"} {
+				if err := emit(strconv.Itoa(i+1), fmt.Appendf(nil, `{"status":%q}`, status)); err != nil {
 					return err
 				}
 			}
@@ -31,7 +31,7 @@ func ExampleServer_Serve() {
 	defer server.Close()
 	defer events.Shutdown(context.Background())
 
-	resp, err := http.Get(server.URL + "/v1/clock")
+	resp, err := http.Get(server.URL + "/v1/orders/42/events")
 	if err != nil {
 		panic(err)
 	}
@@ -42,11 +42,11 @@ func ExampleServer_Serve() {
 	// Output:
 	// text/event-stream
 	// id: 1
-	// data: {"tick":1}
+	// data: {"status":"created"}
 	//
 	// id: 2
-	// data: {"tick":2}
+	// data: {"status":"paid"}
 	//
 	// id: 3
-	// data: {"tick":3}
+	// data: {"status":"shipped"}
 }

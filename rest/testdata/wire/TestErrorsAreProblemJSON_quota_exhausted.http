@@ -1,0 +1,5 @@
+429
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Too Many Requests","status":429,"detail":"quota exhausted","code":"RESOURCE_EXHAUSTED"}

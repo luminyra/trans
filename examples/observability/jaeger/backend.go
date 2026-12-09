@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/luminyra/obs/telemetry"
-	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -29,12 +29,16 @@ func backend(ctx context.Context, ins *telemetry.Instruments, logger *slog.Logge
 	if err != nil {
 		return err
 	}
+	return serveBackend(ctx, ins, logger, listener)
+}
+
+func serveBackend(ctx context.Context, ins *telemetry.Instruments, logger *slog.Logger, listener net.Listener) error {
 	// The backend's own errors reach the gateway already filtered, like
 	// errors from an Endpoint.
-	opts := trans.Options{StatsHandlers: []stats.Handler{ins.GRPCServerHandler()}}
+	opts := rpc.Options{StatsHandlers: []stats.Handler{ins.GRPCServerHandler()}}
 	server := grpc.NewServer(opts.ServerOptions()...)
 	service := &healthService{Server: health.NewServer(), logger: logger}
-	service.SetServingStatus("orders", healthpb.HealthCheckResponse_SERVING)
+	service.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	healthpb.RegisterHealthServer(server, service)
 
 	done := make(chan error, 1)

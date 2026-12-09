@@ -14,7 +14,7 @@ import (
 
 func rpc(name string, client, server bool, options ...proto.Message) *descriptorpb.MethodDescriptorProto {
 	m := &descriptorpb.MethodDescriptorProto{
-		Name: new(name), InputType: new(".jobs.v1.Msg"), OutputType: new(".jobs.v1.Msg"),
+		Name: new(name), InputType: new(".orders.v1.Msg"), OutputType: new(".orders.v1.Msg"),
 		ClientStreaming: new(client), ServerStreaming: new(server), Options: &descriptorpb.MethodOptions{},
 	}
 	for _, option := range options {
@@ -62,14 +62,14 @@ func compile(t *testing.T, methods ...*descriptorpb.MethodDescriptorProto) (stri
 	}
 	fields = append(fields, &descriptorpb.FieldDescriptorProto{
 		Name: new("payload_info"), Number: proto.Int32(5),
-		Type: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), TypeName: new(".jobs.v1.Msg"),
+		Type: descriptorpb.FieldDescriptorProto_TYPE_MESSAGE.Enum(), TypeName: new(".orders.v1.Msg"),
 		Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 	})
 	f := &descriptorpb.FileDescriptorProto{
-		Name: new("jobs/v1/jobs.proto"), Package: new("jobs.v1"), Syntax: new("proto3"),
-		Options:     &descriptorpb.FileOptions{GoPackage: new("example.com/gen/jobs/v1;jobsv1")},
+		Name: new("orders/v1/orders.proto"), Package: new("orders.v1"), Syntax: new("proto3"),
+		Options:     &descriptorpb.FileOptions{GoPackage: new("example.com/gen/orders/v1;ordersv1")},
 		MessageType: []*descriptorpb.DescriptorProto{{Name: new("Msg"), Field: fields}},
-		Service:     []*descriptorpb.ServiceDescriptorProto{{Name: new("JobService"), Method: methods}},
+		Service:     []*descriptorpb.ServiceDescriptorProto{{Name: new("OrderService"), Method: methods}},
 	}
 	gen, err := (protogen.Options{}).New(&pluginpb.CodeGeneratorRequest{
 		FileToGenerate: []string{f.GetName()}, ProtoFile: []*descriptorpb.FileDescriptorProto{f},
@@ -88,31 +88,31 @@ func compile(t *testing.T, methods ...*descriptorpb.MethodDescriptorProto) (stri
 }
 
 func TestGenerate(t *testing.T) {
-	http := rpc("Get", false, false, get("/jobs/{id}"))
-	watch := rpc("Watch", false, true, &transv1.SSEBinding{Path: "/jobs/{id}/events", IdField: "id", ResumeField: "after_id"})
+	http := rpc("Get", false, false, get("/orders/{id}"))
+	watch := rpc("Watch", false, true, &transv1.SSEBinding{Path: "/orders/{id}/events", IdField: "id", ResumeField: "after_id"})
 	chat := rpc("Chat", true, true, &transv1.WebSocketBinding{Path: "/chat"})
 	for _, tc := range []struct {
 		name         string
 		methods      []*descriptorpb.MethodDescriptorProto
 		want, absent []string
 	}{
-		{"native", []*descriptorpb.MethodDescriptorProto{rpc("Get", false, false)}, nil, []string{"NewJobServiceClient", "Bindings:"}},
+		{"native", []*descriptorpb.MethodDescriptorProto{rpc("Get", false, false)}, nil, []string{"NewOrderServiceClient", "Bindings:"}},
 		{"mixed", []*descriptorpb.MethodDescriptorProto{chat, watch, http}, []string{
-			"client := NewJobServiceClient(gw.Conn())", "Bindings: []trans.Binding{",
-			`trans.Unary("GET /jobs/{id}", client.Get)`,
-			`trans.SSE("GET /jobs/{id}/events", client.Watch, (*Msg).GetId, trans.Resume("after_id"))`,
-			`trans.WebSocket("GET /chat", client.Chat)`,
+			"client := NewOrderServiceClient(gw.Conn())", "Bindings: []rest.Binding{",
+			`rest.Unary("GET /orders/{id}", client.Get)`,
+			`rest.SSE("GET /orders/{id}/events", client.Watch, (*Msg).GetId, rest.Resume("after_id"))`,
+			`rest.WebSocket("GET /chat", client.Chat)`,
 		}, nil},
-		{"sse", []*descriptorpb.MethodDescriptorProto{rpc("Watch", false, true, &transv1.SSEBinding{Path: "/events"})}, []string{`trans.SSE("GET /events", client.Watch, nil)`}, []string{"trans.Unary(", "trans.WebSocket("}},
-		{"stream", []*descriptorpb.MethodDescriptorProto{watch, chat}, []string{"client.Watch", "client.Chat"}, []string{"trans.Unary("}},
+		{"sse", []*descriptorpb.MethodDescriptorProto{rpc("Watch", false, true, &transv1.SSEBinding{Path: "/events"})}, []string{`rest.SSE("GET /events", client.Watch, nil)`}, []string{"rest.Unary(", "rest.WebSocket("}},
+		{"stream", []*descriptorpb.MethodDescriptorProto{watch, chat}, []string{"client.Watch", "client.Chat"}, []string{"rest.Unary("}},
 		{"http streams", []*descriptorpb.MethodDescriptorProto{
-			rpc("Tail", false, true, get("/jobs/{id}/log"), &transv1.SSEBinding{Path: "/jobs/{id}/log/events"}),
-			rpc("Upload", true, false, post("/jobs/{id}/files", "*")),
+			rpc("Tail", false, true, get("/orders/{id}/log"), &transv1.SSEBinding{Path: "/orders/{id}/log/events"}),
+			rpc("Upload", true, false, post("/orders/{id}/files", "*")),
 		}, []string{
-			`trans.ServerStream("GET /jobs/{id}/log", client.Tail)`,
-			`trans.SSE("GET /jobs/{id}/log/events", client.Tail, nil)`,
-			`trans.ClientStream("POST /jobs/{id}/files", client.Upload, trans.Body("*"))`,
-		}, []string{"trans.Unary("}},
+			`rest.ServerStream("GET /orders/{id}/log", client.Tail)`,
+			`rest.SSE("GET /orders/{id}/log/events", client.Tail, nil)`,
+			`rest.ClientStream("POST /orders/{id}/files", client.Upload, rest.Body("*"))`,
+		}, []string{"rest.Unary("}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := compile(t, tc.methods...)
@@ -120,22 +120,22 @@ func TestGenerate(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, s := range append(tc.want,
-				`trans "github.com/luminyra/trans"`,
-				"func RegisterJobServiceTrans(gw *trans.Gateway, impl JobServiceServer) error",
-				"if impl == nil", "return gw.Register(trans.Service{", `"jobs.v1.JobService"`,
-				"func(s grpc.ServiceRegistrar) { RegisterJobServiceServer(s, impl) }",
+				`rest "github.com/luminyra/trans/rest"`,
+				"func RegisterOrderServiceTrans(gw *rest.Gateway, impl OrderServiceServer) error",
+				"if impl == nil", "return gw.Register(rest.Service{", `"orders.v1.OrderService"`,
+				"func(s grpc.ServiceRegistrar) { RegisterOrderServiceServer(s, impl) }",
 			) {
 				if !strings.Contains(out, s) {
 					t.Errorf("missing %q in generated code", s)
 				}
 			}
-			for _, s := range append(tc.absent, `"reflect"`, "[]trans.Route", "RegisterService(") {
+			for _, s := range append(tc.absent, `"reflect"`, "[]rest.Route", "RegisterService(") {
 				if strings.Contains(out, s) {
 					t.Errorf("unexpected %q in generated code", s)
 				}
 			}
 			if tc.name == "mixed" {
-				for _, path := range []string{`"GET /jobs/{id}"`, `"GET /jobs/{id}/events"`, `"GET /chat"`} {
+				for _, path := range []string{`"GET /orders/{id}"`, `"GET /orders/{id}/events"`, `"GET /chat"`} {
 					if n := strings.Count(out, path); n != 1 {
 						t.Errorf("path %s occurs %d times, want once", path, n)
 					}
@@ -163,7 +163,7 @@ func TestRejectBindings(t *testing.T) {
 		{"bad path", true, true, []proto.Message{&transv1.WebSocketBinding{Path: "missing-slash"}}, "leading /"},
 		{"ws dynamic", true, true, []proto.Message{&transv1.WebSocketBinding{Path: "/ws/{id}"}}, "unsupported"},
 		{"wildcard", false, true, []proto.Message{&transv1.SSEBinding{Path: "/*"}}, "unsupported"},
-		{"explicit template", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id=jobs}"}}, "unsupported"},
+		{"explicit template", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id=orders}"}}, "unsupported"},
 		{"no path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{other}"}}, "scalar request field"},
 		{"repeated path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{tags}"}}, "scalar request field"},
 		{"duplicate", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id}/{id}"}}, "duplicate"},
@@ -174,7 +174,7 @@ func TestRejectBindings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := compile(t, rpc("Watch", tc.client, tc.server, tc.options...))
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "jobs.v1.JobService.Watch") {
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "orders.v1.OrderService.Watch") {
 				t.Fatalf("got %v, want %q and RPC name", err, tc.want)
 			}
 		})
@@ -184,11 +184,11 @@ func TestRejectBindings(t *testing.T) {
 func TestGeneratedBindingFieldNames(t *testing.T) {
 	for _, path := range []string{"payload_info.after_id", "payloadInfo.afterId", "payload_info.afterId"} {
 		t.Run(path, func(t *testing.T) {
-			rule := get("/jobs/{" + path + "}")
+			rule := get("/orders/{" + path + "}")
 			rule.Body, rule.ResponseBody = "afterId", "payloadInfo.afterId"
 			sse := &transv1.SSEBinding{Path: "/events/{" + path + "}", ResumeField: "afterId", IdField: "afterId"}
 			out, err := compile(t, rpc("Get", false, false, rule), rpc("Watch", false, true, sse))
-			if err != nil || !strings.Contains(out, `"GET /events/{`+path+`}", client.Watch, (*Msg).GetAfterId, trans.Resume("afterId")`) {
+			if err != nil || !strings.Contains(out, `"GET /events/{`+path+`}", client.Watch, (*Msg).GetAfterId, rest.Resume("afterId")`) {
 				t.Fatalf("generated bindings: %s, %v", out, err)
 			}
 		})
@@ -213,11 +213,11 @@ func TestHTTPBindings(t *testing.T) {
 			t.Errorf("%s => %+v, %v", tc.method, r, err)
 		}
 	}
-	unary := get("/jobs")
-	unary.AdditionalBindings = []*annotations.HttpRule{get("/v1/{id=jobs/*}/events")}
-	out, err := compile(t, rpc("List", false, false, unary), rpc("Watch", false, true, &transv1.SSEBinding{Path: "/v1/jobs/{id}/events"}))
-	if err != nil || !strings.Contains(out, `trans.Unary("GET /v1/{id=jobs/*}/events"`) ||
-		!strings.Contains(out, `trans.SSE("GET /v1/jobs/{id}/events"`) {
+	unary := get("/orders")
+	unary.AdditionalBindings = []*annotations.HttpRule{get("/v1/{id=orders/*}/events")}
+	out, err := compile(t, rpc("List", false, false, unary), rpc("Watch", false, true, &transv1.SSEBinding{Path: "/v1/orders/{id}/events"}))
+	if err != nil || !strings.Contains(out, `rest.Unary("GET /v1/{id=orders/*}/events"`) ||
+		!strings.Contains(out, `rest.SSE("GET /v1/orders/{id}/events"`) {
 		t.Fatalf("overlapping bindings should both reach registration: %s, %v", out, err)
 	}
 	if _, err := compile(t, rpc("List", false, false, &annotations.HttpRule{})); err == nil {
@@ -227,24 +227,24 @@ func TestHTTPBindings(t *testing.T) {
 
 func TestHTTPBodyAndPathGeneration(t *testing.T) {
 	rule := &annotations.HttpRule{
-		Pattern: &annotations.HttpRule_Post{Post: "/jobs/{id}"},
+		Pattern: &annotations.HttpRule_Post{Post: "/orders/{id}"},
 		Body:    "tags", ResponseBody: "count",
-		AdditionalBindings: []*annotations.HttpRule{get("/job/{id}")},
+		AdditionalBindings: []*annotations.HttpRule{get("/order/{id}")},
 	}
 	out, err := compile(t, rpc("Update", false, false, rule))
-	if err != nil || !strings.Contains(out, `trans.Unary("POST /jobs/{id}", client.Update, trans.Body("tags"), trans.ResponseBody("count"))`) ||
-		!strings.Contains(out, `trans.Unary("GET /job/{id}", client.Update)`) {
+	if err != nil || !strings.Contains(out, `rest.Unary("POST /orders/{id}", client.Update, rest.Body("tags"), rest.ResponseBody("count"))`) ||
+		!strings.Contains(out, `rest.Unary("GET /order/{id}", client.Update)`) {
 		t.Fatal(out, err)
 	}
 	for _, tc := range []struct {
 		name, path, request, response, want string
 	}{
-		{"unknown capture", "/jobs/{unknown}", "", "", "scalar request field"},
-		{"repeated capture", "/jobs/{tags}", "", "", "scalar request field"},
-		{"scalar parent", "/jobs/{count.nested}", "", "", "scalar request field"},
-		{"repeated parent", "/jobs/{tags.nested}", "", "", "scalar request field"},
-		{"unknown request body", "/jobs", "unknown", "", "unknown HTTP request body"},
-		{"unknown response field", "/jobs", "*", "unknown", "unknown HTTP response body"},
+		{"unknown capture", "/orders/{unknown}", "", "", "scalar request field"},
+		{"repeated capture", "/orders/{tags}", "", "", "scalar request field"},
+		{"scalar parent", "/orders/{count.nested}", "", "", "scalar request field"},
+		{"repeated parent", "/orders/{tags.nested}", "", "", "scalar request field"},
+		{"unknown request body", "/orders", "unknown", "", "unknown HTTP request body"},
+		{"unknown response field", "/orders", "*", "unknown", "unknown HTTP response body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rule := get(tc.path)

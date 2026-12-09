@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"github.com/luminyra/obs/telemetry"
@@ -13,17 +14,21 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-func main() {
-	if err := check(); err != nil {
-		log.Fatal(err)
+func main() { os.Exit(command("127.0.0.1:9090")) }
+
+func command(target string) int {
+	if err := check(target); err != nil {
+		log.Print(err)
+		return 1
 	}
+	return 0
 }
 
-func check() error {
+func check(target string) error {
 	tp := sdktrace.NewTracerProvider()
 	defer tp.Shutdown(context.Background())
 	ins := telemetry.New(telemetry.WithTracerProvider(tp))
-	conn, err := grpc.NewClient("127.0.0.1:9090", ins.GRPCDialOption(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(target, ins.GRPCDialOption(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return err
 	}
@@ -31,10 +36,10 @@ func check() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	ctx, span := tp.Tracer("health-client").Start(ctx, "check orders")
+	ctx, span := tp.Tracer("health-client").Start(ctx, "check OrderService health")
 	defer span.End()
 	response, err := healthpb.NewHealthClient(conn).Check(ctx,
-		&healthpb.HealthCheckRequest{Service: "orders"})
+		&healthpb.HealthCheckRequest{Service: "orders.v1.OrderService"})
 	if err != nil {
 		return err
 	}
