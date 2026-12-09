@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gorilla/websocket"
 )
 
 type binaryStream struct{ testStream }
@@ -47,18 +45,18 @@ func TestBinaryStream(t *testing.T) {
 	})
 	c := connect(t, address, nil)
 	for _, msg := range [][]byte{{0xff, 0x00}, {}} {
-		if err := c.WriteMessage(websocket.BinaryMessage, msg); err != nil {
+		if err := c.WriteMessage(Binary, msg); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := c.WriteMessage(websocket.TextMessage, nil); err != nil { // Half-close.
+	if err := c.WriteMessage(Text, nil); err != nil { // Half-close.
 		t.Fatal(err)
 	}
 	kind, data, err := c.ReadMessage()
-	if err != nil || kind != websocket.BinaryMessage || string(data) != "\xfe\x02\xff\x00" {
+	if err != nil || kind != Binary || string(data) != "\xfe\x02\xff\x00" {
 		t.Fatalf("reply = %d %q, %v", kind, data, err)
 	}
-	readClose(t, c, websocket.CloseNormalClosure)
+	readClose(t, c, CloseNormal)
 }
 
 func TestBinaryStreamRejectsText(t *testing.T) {
@@ -72,11 +70,11 @@ func TestBinaryStreamRejectsText(t *testing.T) {
 		}}, nil
 	})
 	c := connect(t, address, nil)
-	if err := c.WriteMessage(websocket.TextMessage, []byte("text")); err != nil {
+	if err := c.WriteMessage(Text, []byte("text")); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := c.ReadMessage()
-	if close, ok := errors.AsType[*websocket.CloseError](err); !ok || close.Code != websocket.CloseUnsupportedData || close.Text != "binary required" {
+	if close, ok := errors.AsType[*CloseError](err); !ok || close.Code != CloseUnsupportedData || close.Reason != "binary required" {
 		t.Fatalf("read error %v, want 1003 binary required", err)
 	}
 }
@@ -103,7 +101,7 @@ func TestSubprotocolHeader(t *testing.T) {
 		for _, value := range tc.offer {
 			headers.Add("Sec-WebSocket-Protocol", value)
 		}
-		c, resp, err := websocket.DefaultDialer.DialContext(t.Context(), address+"?choose="+tc.choose, headers)
+		c, resp, err := (&Dialer{Header: headers}).Dial(t.Context(), address+"?choose="+tc.choose)
 		if err != nil {
 			t.Fatalf("%q/%q: %v", tc.offer, tc.choose, err)
 		}
