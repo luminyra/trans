@@ -1,2 +1,4 @@
 github.com/luminyra/errs v0.1.0 h1:HMBFRZWBA+2x3ELMNsvK6Eavsyw4XXL0j07QuobWkP0=
 github.com/luminyra/errs v0.1.0/go.mod h1:pRhRWQl+m3AOB/Z6OMiaKUYE9e4nETwJUPhWcsCWf9c=
+github.com/luminyra/veto v0.1.0 h1:I+M/RLbhKW+onAO7GYjSxxF2RtIrKs/xRptccg/Fqyw=
+github.com/luminyra/veto v0.1.0/go.mod h1:UxgxH91I5RA71iS5gjl9pBDPM7uspnmg0RaMX8IUkqk=
