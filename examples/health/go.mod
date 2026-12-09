@@ -3,7 +3,7 @@ module github.com/luminyra/trans/examples/health
 go 1.27
 
 require (
-	github.com/luminyra/trans/rpc v0.1.0
+	github.com/luminyra/trans/rpc v0.1.1
 	google.golang.org/grpc v1.85.0
 )
 

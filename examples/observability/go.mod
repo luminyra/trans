@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/luminyra/obs/telemetry v0.2.0
-	github.com/luminyra/trans/rest v0.1.0
+	github.com/luminyra/trans/rest v0.1.1
 	github.com/luminyra/trans/rpc v0.1.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0
