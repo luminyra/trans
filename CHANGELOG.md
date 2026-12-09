@@ -8,16 +8,20 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-Planned versions: `rest/v0.1.0` and `proto/v0.2.0`.
-
-### rest/v0.1.0
-
-- Mount one gateway per RPC endpoint or configure a connection to a separate backend. `Register` rejects services already installed on the endpoint, including through another gateway. Supports HTTP/JSON, raw bodies, HTTP streams, SSE and WebSockets.
-- Moved the path-template parser to `rest/route`.
+Planned version: `proto/v0.2.0`.
 
 ### proto/v0.2.0
 
 - Generated registrations use `rest.Gateway` and the generator validates routes with `rest/route`. Existing annotations, registration function names and file suffixes are preserved.
+
+## [rest 0.1.0] - 2026-12-09
+
+Released as `rest/v0.1.0`.
+
+### Added
+
+- Mount one gateway per RPC endpoint or configure a connection to a separate backend. `Register` rejects services already installed on the endpoint, including through another gateway. Supports HTTP/JSON, raw bodies, HTTP streams, SSE and WebSockets.
+- Moved the path-template parser to `rest/route`.
 
 ## [rpc 0.1.0] - 2026-12-09
 
