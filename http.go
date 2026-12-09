@@ -76,7 +76,8 @@ func (e requestStatus) HTTPStatus() int { return int(e) }
 // ReadJSON decodes a JSON request body of at most 4 MiB into v.
 // Like trans/rest request bodies, it ignores unknown members, so a server
 // accepts clients that send newer fields. It rejects unsupported content
-// types, malformed JSON and trailing data.
+// types, malformed JSON and trailing data. After decoding, it calls
+// Validate() error on v when available and returns its error unchanged.
 func ReadJSON(r *http.Request, v any) error {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !(media == "application/json" || strings.Contains(media, "/") && strings.HasSuffix(media, "+json")) {
@@ -89,6 +90,9 @@ func ReadJSON(r *http.Request, v any) error {
 			return err
 		}
 		if err == nil && json.Unmarshal(body, v) == nil {
+			if validator, ok := v.(interface{ Validate() error }); ok {
+				return validator.Validate()
+			}
 			return nil
 		}
 	}

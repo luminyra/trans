@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/luminyra/errs"
+	"github.com/luminyra/veto"
 )
 
 // Problem is the public form of an error: everything in it is safe to show
@@ -27,7 +28,8 @@ type Problem struct {
 }
 
 // Public returns the problem a client may see for err, or nil for nil.
-// An error may supply its own public form with a Problem method.
+// An error may supply its own public form with a Problem method. A validation
+// error from veto becomes HTTP 400 with BadRequest field details.
 func Public(err error) *Problem {
 	if err == nil {
 		return nil
@@ -47,6 +49,9 @@ func publicProblem(err error) *Problem {
 		Problem() *Problem
 	}](err); ok {
 		return e.Problem()
+	}
+	if validation, ok := errors.AsType[*veto.Error](err); ok && validation != nil {
+		return validationProblem(err, validation)
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return &Problem{Status: http.StatusRequestEntityTooLarge, Code: ResourceExhausted, Message: http.StatusText(http.StatusRequestEntityTooLarge)}
@@ -80,6 +85,36 @@ func publicProblem(err error) *Problem {
 	return &Problem{Status: status, Code: code, Message: message}
 }
 
+func validationProblem(err error, validation *veto.Error) *Problem {
+	type fieldViolation struct {
+		Field       string `json:"field,omitempty"`
+		Description string `json:"description,omitempty"`
+		Reason      string `json:"reason,omitempty"`
+	}
+	detail := struct {
+		Type       string           `json:"@type"`
+		Violations []fieldViolation `json:"fieldViolations,omitempty"`
+	}{Type: "type.googleapis.com/google.rpc.BadRequest"}
+	for _, v := range validation.Violations {
+		detail.Violations = append(detail.Violations, fieldViolation{v.Field, v.Message, v.Reason})
+	}
+	data, encodeErr := json.Marshal(detail)
+	if encodeErr != nil {
+		return &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
+	}
+	p := &Problem{Status: http.StatusBadRequest, Code: InvalidArgument, Message: validation.Error(), Details: []jsontext.Value{data}}
+	if why, ok := reasonKey.From(err); ok && validReason(why.Domain, why.Name) {
+		p.Domain, p.Reason = why.Domain, why.Name
+		p.Details = append(p.Details, errorInfoJSON(p.Domain, p.Reason))
+	}
+	return p
+}
+
+func errorInfoJSON(domain, reason string) jsontext.Value {
+	// Reason validates both strings for direct JSON quoting.
+	return []byte(`{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` + reason + `","domain":"` + domain + `"}`)
+}
+
 // Type returns the problem type URI or an empty string without a valid reason.
 func (p *Problem) Type() string {
 	if !validReason(p.Domain, p.Reason) {
@@ -98,9 +133,8 @@ func (p *Problem) MarshalJSON() ([]byte, error) {
 	details := p.Details
 	if len(details) == 0 && typ != "" {
 		// Give a plain HTTP error the same public reason detail as a gRPC
-		// ErrorInfo. Reason validates both strings for direct JSON quoting.
-		details = []jsontext.Value{[]byte(`{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` +
-			p.Reason + `","domain":"` + p.Domain + `"}`)}
+		// ErrorInfo.
+		details = []jsontext.Value{errorInfoJSON(p.Domain, p.Reason)}
 	}
 	return json.Marshal(struct {
 		Type    string           `json:"type,omitempty"`

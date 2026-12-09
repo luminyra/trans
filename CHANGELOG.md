@@ -8,6 +8,11 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Planned for v0.3.0
+
+- Added the standard-library-only `veto` dependency. `Public` maps its validation errors to HTTP 400 with `google.rpc.BadRequest` field details.
+- `ReadJSON` calls the destination's `Validate() error` method after successful decoding and returns its error unchanged.
+
 ## [rest 0.1.1] - 2026-12-09
 
 Released as `rest/v0.1.1`.

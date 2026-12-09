@@ -32,6 +32,7 @@ require (
 	github.com/luminyra/resil v0.3.0 // indirect
 	github.com/luminyra/rx v0.2.0 // indirect
 	github.com/luminyra/trans v0.2.1 // indirect
+	github.com/luminyra/veto v0.1.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
