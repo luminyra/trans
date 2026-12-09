@@ -4,7 +4,7 @@
 
 | Use case | Module | What it provides |
 | --- | --- | --- |
-| Plain HTTP | `github.com/luminyra/trans` | JSON helpers and the shared error model, using the standard library and errs |
+| Plain HTTP | `github.com/luminyra/trans` | JSON helpers and the shared error model, using the standard library, errs, and veto |
 | Native gRPC | `github.com/luminyra/trans/rpc` | Endpoints, clients, discovery and interceptors in `rpc/mw` |
 | HTTP from a Protobuf contract | `github.com/luminyra/trans/rest` | HTTP/JSON, raw bodies, HTTP streaming, SSE and WebSocket bindings |
 
@@ -32,9 +32,13 @@ mux.Handle("POST /orders:lookup", trans.HandlerFunc(func(w http.ResponseWriter, 
 
 See [ExampleHandlerFunc](example_test.go) for both responses. `ReadJSON` accepts `application/json` and `+json` media types, limits the body to 4 MiB, ignores unknown members like the `rest` gateway, and rejects trailing data.
 
+After decoding, `ReadJSON` calls `Validate() error` when the destination implements it. Return a validation error from veto to produce HTTP 400 with a `google.rpc.BadRequest` detail. An application reason adds `ErrorInfo` after `BadRequest`.
+
 ### Native gRPC
 
 Register native services on the endpoint before starting it. The endpoint publishes aggregate health after the application sets readiness.
+
+The endpoint validates unary requests and each received stream message after user interceptors run. Both native and in-process gateway requests use the same chain. A validation error from veto reports gRPC `InvalidArgument` with the same field violations as plain HTTP.
 
 ```go
 endpoint := rpc.NewEndpoint(":9090", rpc.Options{})
