@@ -8,6 +8,11 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Changed
+
+- `rest.Mount` allows one call per endpoint. A second call panics even after gateway shutdown.
+- The gateway handles gRPC detail encoding failures directly when writing errors. Custom JSON bodies and the default problem fallback retain their wire behavior.
+
 ## [proto 0.2.0] - 2026-12-09
 
 Released as `proto/v0.2.0`.

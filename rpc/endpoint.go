@@ -6,10 +6,13 @@ import (
 	"net"
 	"sync"
 
+	"github.com/luminyra/trans/internal/mount"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
+
+type mountState = mount.State
 
 // Endpoint owns a TCP listener, the gRPC server and the aggregate health service.
 // Create one per listener and register services before Start.
@@ -19,6 +22,7 @@ import (
 // Shutdown and Close methods match github.com/luminyra/srv's Endpoint, so an
 // srv app can run it directly.
 type Endpoint struct {
+	mountState
 	server       *grpc.Server
 	opts         Options
 	health       *health.Server

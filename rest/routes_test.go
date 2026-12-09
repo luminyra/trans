@@ -212,15 +212,56 @@ func TestMount(t *testing.T) {
 func TestMountTwice(t *testing.T) {
 	ep := rpc.NewEndpoint("127.0.0.1:0", rpc.Options{})
 	t.Cleanup(func() { _ = ep.Close() })
-	if err := Mount(ep, Options{}).Register(testService("jobs.Endpoint")); err != nil {
+	gateway := Mount(ep, Options{})
+	if err := gateway.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	second := Mount(ep, Options{})
-	if err := second.Register(testService("jobs.Endpoint")); err == nil || !strings.Contains(err.Error(), "already registered") {
-		t.Fatalf("second gateway installed a registered service: %v", err)
+	for _, tc := range []struct {
+		name     string
+		endpoint *rpc.Endpoint
+		want     string
+	}{
+		{"already mounted", ep, "rest: endpoint already mounted"},
+		{"nil endpoint", nil, "rest: cannot mount a nil endpoint"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if got := recover(); got != tc.want {
+					t.Fatalf("Mount panic = %v, want %s", got, tc.want)
+				}
+			}()
+			Mount(tc.endpoint, Options{})
+		})
 	}
-	if err := second.Register(testService("jobs.Other")); err != nil || !hasService(ep.Server(), "jobs.Other") {
-		t.Fatalf("second gateway Register: %v", err)
+}
+
+func TestConcurrentMounts(t *testing.T) {
+	ep := rpc.NewEndpoint("127.0.0.1:0", rpc.Options{})
+	t.Cleanup(func() { _ = ep.Close() })
+	start := make(chan struct{})
+	results := make(chan any, 8)
+	for range cap(results) {
+		go func() {
+			defer func() {
+				results <- recover()
+			}()
+			<-start
+			Mount(ep, Options{})
+		}()
+	}
+	close(start)
+	var mounted int
+	for range cap(results) {
+		switch got := <-results; got {
+		case nil:
+			mounted++
+		case "rest: endpoint already mounted":
+		default:
+			t.Errorf("unexpected Mount panic: %v", got)
+		}
+	}
+	if mounted != 1 {
+		t.Fatalf("successful mounts = %d, want 1", mounted)
 	}
 }
 
