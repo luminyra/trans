@@ -6,6 +6,7 @@ import (
 
 	"github.com/luminyra/errs"
 	"github.com/luminyra/trans"
+	"github.com/luminyra/veto"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -68,6 +69,16 @@ func filter(err error) publicStatus {
 	if p == nil || p.Code == trans.OK {
 		return publicStatus{}
 	}
+	if p.Code == trans.InvalidArgument && len(p.Details) != 0 {
+		// A custom Problem provider keeps precedence over validation.
+		_, supplied := errors.AsType[interface {
+			error
+			Problem() *trans.Problem
+		}](err)
+		if validation, ok := errors.AsType[*veto.Error](err); ok && validation != nil && !supplied {
+			return publicValidation(p, validation)
+		}
+	}
 	st := withReason(status.New(codes.Code(p.Code), p.Message), p.Domain, p.Reason)
 	filtered := publicStatus{status: st, httpCode: p.Status}
 	// A user-supplied problem may also carry HTTP-only JSON details.
@@ -75,6 +86,23 @@ func filter(err error) publicStatus {
 		filtered.problem = p
 	}
 	return filtered
+}
+
+func publicValidation(p *trans.Problem, validation *veto.Error) publicStatus {
+	bad := &errdetails.BadRequest{
+		FieldViolations: make([]*errdetails.BadRequest_FieldViolation, 0, len(validation.Violations)),
+	}
+	for _, v := range validation.Violations {
+		bad.FieldViolations = append(bad.FieldViolations, &errdetails.BadRequest_FieldViolation{
+			Field: v.Field, Description: v.Message, Reason: v.Reason,
+		})
+	}
+	st, err := status.New(codes.InvalidArgument, p.Message).WithDetails(bad)
+	if err != nil {
+		return publicStatus{status: status.New(codes.Internal, http.StatusText(http.StatusInternalServerError))}
+	}
+	// BadRequest is represented by the gRPC status, including for HTTP.
+	return publicStatus{status: withReason(st, p.Domain, p.Reason)}
 }
 
 func withReason(st *status.Status, domain, reason string) *status.Status {

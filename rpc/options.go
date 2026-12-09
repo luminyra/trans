@@ -19,7 +19,10 @@ type Options struct {
 // in-process calls: errors filtered with [Public], a panicking handler
 // recovered by failing only its RPC with codes.Internal (the panic and stack
 // are logged with slog.Default), then the interceptors and stats handlers in
-// o. [NewEndpoint] applies them; use ServerOptions with a server created
+// o. The last interceptor calls Validate() error on requests that implement
+// it, including each received stream message. Ordinary validation errors
+// pass through [Public] and typically become Internal. [NewEndpoint] applies
+// these options; use ServerOptions with a server created
 // another way, such as grpc.NewServer, so native and in-process calls agree.
 func (o Options) ServerOptions() []grpc.ServerOption {
 	opts := []grpc.ServerOption{
@@ -33,17 +36,18 @@ func (o Options) ServerOptions() []grpc.ServerOption {
 }
 
 // Interceptors returns the two server interceptor chains for callers that
-// dispatch handlers without a grpc.Server.
+// dispatch handlers without a grpc.Server. Both validate requests and stream
+// messages after the interceptors in o have run.
 func (o Options) Interceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
 	return chainUnary(o.unaryInterceptors()), chainStream(o.streamInterceptors())
 }
 
 func (o Options) unaryInterceptors() []grpc.UnaryServerInterceptor {
-	return append([]grpc.UnaryServerInterceptor{publicUnary, recoverUnary}, o.UnaryInterceptors...)
+	return append(append([]grpc.UnaryServerInterceptor{publicUnary, recoverUnary}, o.UnaryInterceptors...), validateUnary)
 }
 
 func (o Options) streamInterceptors() []grpc.StreamServerInterceptor {
-	return append([]grpc.StreamServerInterceptor{publicStream, recoverStream}, o.StreamInterceptors...)
+	return append(append([]grpc.StreamServerInterceptor{publicStream, recoverStream}, o.StreamInterceptors...), validateStream)
 }
 
 func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
