@@ -8,15 +8,20 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-### Planned for rpc/v0.2.0
-
-- Validate unary requests and each received stream message when they implement `Validate() error`. Application interceptors run first.
-- Report veto errors as `InvalidArgument` with one `google.rpc.BadRequest` detail. Ordinary validation errors follow the existing public error filter.
-
 ### Planned for rest/v0.1.2
 
 - Requires `rpc` v0.2.0.
 - Added coverage for validation details through unary and client-streaming HTTP bindings.
+
+## [rpc 0.2.0] - 2026-12-10
+
+Released as `rpc/v0.2.0`.
+
+### Added
+
+- Server interceptors call `Validate() error` on unary requests and on each received stream message, after the application interceptors.
+- A `veto` validation error becomes `InvalidArgument` with one `google.rpc.BadRequest` detail. Other errors from `Validate` pass through the existing public error filter.
+- Requires `trans` v0.3.0.
 
 ## [0.3.0] - 2026-12-10
 
