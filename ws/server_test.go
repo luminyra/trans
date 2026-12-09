@@ -15,8 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 type openStream = func(context.Context) (Stream, error)
@@ -50,9 +48,9 @@ func serve(t *testing.T, s *Server, open openStream) string {
 	return "ws" + strings.TrimPrefix(h.URL, "http")
 }
 
-func connect(t *testing.T, address string, headers http.Header) *websocket.Conn {
+func connect(t *testing.T, address string, headers http.Header) *Conn {
 	t.Helper()
-	c, _, err := websocket.DefaultDialer.DialContext(t.Context(), address, headers)
+	c, _, err := (&Dialer{Header: headers}).Dial(t.Context(), address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,15 +81,15 @@ func await(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-func readClose(t *testing.T, c *websocket.Conn, code int) {
+func readClose(t *testing.T, c *Conn, code int) {
 	t.Helper()
 	_, _, err := c.ReadMessage()
-	close, ok := errors.AsType[*websocket.CloseError](err)
+	close, ok := errors.AsType[*CloseError](err)
 	if !ok || close.Code != code {
 		t.Fatalf("read error %v, want close code %d", err, code)
 	}
-	if strings.Contains(close.Text, "private") {
-		t.Fatalf("private reason leaked: %s", close.Text)
+	if strings.Contains(close.Reason, "private") {
+		t.Fatalf("private reason leaked: %s", close.Reason)
 	}
 }
 
@@ -120,12 +118,12 @@ func TestBidirectionalAndDisconnect(t *testing.T) {
 	c := connect(t, address, nil)
 	for _, msg := range []string{"welcome", "hello"} {
 		if msg != "welcome" {
-			if err := c.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+			if err := c.WriteMessage(Text, []byte(msg)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		typ, data, err := c.ReadMessage()
-		if err != nil || typ != websocket.TextMessage || string(data) != msg {
+		if err != nil || typ != Text || string(data) != msg {
 			t.Fatalf("read = %d %q %v", typ, data, err)
 		}
 	}
@@ -134,7 +132,7 @@ func TestBidirectionalAndDisconnect(t *testing.T) {
 }
 
 func TestClientNormalClose(t *testing.T) {
-	for _, code := range []int{websocket.CloseNormalClosure, websocket.CloseGoingAway} {
+	for _, code := range []int{CloseNormal, CloseGoingAway} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			opened := make(chan context.Context, 1)
 			address := serve(t, new(Server), func(ctx context.Context) (Stream, error) {
@@ -142,7 +140,7 @@ func TestClientNormalClose(t *testing.T) {
 				return idle(ctx)
 			})
 			c := connect(t, address, nil)
-			if err := c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(code, "")); err != nil {
+			if err := c.WriteClose(code, ""); err != nil {
 				t.Fatal(err)
 			}
 			readClose(t, c, code)
@@ -185,15 +183,15 @@ func TestHalfClose(t *testing.T) {
 	})
 	c := connect(t, address, nil)
 	for _, msg := range []string{"request", ""} {
-		if err := c.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
+		if err := c.WriteMessage(Text, []byte(msg)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	kind, data, err := c.ReadMessage()
-	if err != nil || kind != websocket.TextMessage || string(data) != "reply to request" {
+	if err != nil || kind != Text || string(data) != "reply to request" {
 		t.Fatalf("reply = %d %q, %v", kind, data, err)
 	}
-	readClose(t, c, websocket.CloseNormalClosure)
+	readClose(t, c, CloseNormal)
 }
 
 func TestDataAfterHalfClose(t *testing.T) {
@@ -213,17 +211,17 @@ func TestDataAfterHalfClose(t *testing.T) {
 		}, nil
 	})
 	c := connect(t, address, nil)
-	if err := c.WriteMessage(websocket.TextMessage, nil); err != nil {
+	if err := c.WriteMessage(Text, nil); err != nil {
 		t.Fatal(err)
 	}
 	await(t, inputEnded)
-	if err := c.WriteMessage(websocket.TextMessage, nil); err != nil {
+	if err := c.WriteMessage(Text, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.WriteMessage(websocket.TextMessage, []byte("late")); err != nil {
+	if err := c.WriteMessage(Text, []byte("late")); err != nil {
 		t.Fatal(err)
 	}
-	readClose(t, c, websocket.ClosePolicyViolation)
+	readClose(t, c, ClosePolicyViolation)
 }
 
 type invalidMessage struct{ code int }
@@ -234,18 +232,18 @@ func (e invalidMessage) WebSocketCloseCode() int { return e.code }
 func TestWireErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		kind    int
+		kind    MessageType
 		data    []byte
 		limit   int64
 		code    int
 		sendErr error
 	}{
-		{"binary", websocket.BinaryMessage, nil, 0, 1003, nil},
-		{"UTF8", websocket.TextMessage, []byte{0xfe}, 0, 1007, nil},
-		{"bad proto", websocket.TextMessage, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", invalidMessage{1007})},
-		{"invalid message", websocket.TextMessage, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", ErrInvalidMessage)},
-		{"unsafe code", websocket.TextMessage, []byte("?"), 0, 1011, invalidMessage{3999}},
-		{"input too large", websocket.TextMessage, []byte("abc"), 2, 1009, nil},
+		{"binary", Binary, nil, 0, 1003, nil},
+		{"UTF8", Text, []byte{0xfe}, 0, 1007, nil},
+		{"bad proto", Text, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", invalidMessage{1007})},
+		{"invalid message", Text, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", ErrInvalidMessage)},
+		{"unsafe code", Text, []byte("?"), 0, 1011, invalidMessage{3999}},
+		{"input too large", Text, []byte("abc"), 2, 1009, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{MaxMessageBytes: tc.limit}
@@ -285,7 +283,7 @@ func TestUpstreamEnd(t *testing.T) {
 func TestOrigin(t *testing.T) {
 	s := &Server{}
 	address := serve(t, s, idle)
-	_, resp, err := websocket.DefaultDialer.DialContext(t.Context(), address, http.Header{"Origin": {"https://elsewhere.invalid"}})
+	_, resp, err := (&Dialer{Header: http.Header{"Origin": {"https://elsewhere.invalid"}}}).Dial(t.Context(), address)
 	if err == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("handshake = %v %v", resp, err)
 	}
@@ -388,11 +386,11 @@ func TestDrainAndShutdown(t *testing.T) {
 	c := connect(t, address, nil)
 	await(t, entered)
 	s.Drain()
-	readClose(t, c, websocket.CloseGoingAway)
+	readClose(t, c, CloseGoingAway)
 	if err := s.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_, resp, err := websocket.DefaultDialer.DialContext(t.Context(), address, nil)
+	_, resp, err := new(Dialer).Dial(t.Context(), address)
 	if err == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("after drain = %v %v", resp, err)
 	}
@@ -443,16 +441,16 @@ func TestBackpressure(t *testing.T) {
 		}, nil
 	})
 	c := connect(t, address, nil)
-	if err := c.WriteMessage(websocket.TextMessage, []byte("first")); err != nil {
+	if err := c.WriteMessage(Text, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
 	await(t, entered)
 	for range 5 {
-		if err := c.WriteMessage(websocket.TextMessage, []byte("more")); err != nil {
+		if err := c.WriteMessage(Text, []byte("more")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	readClose(t, c, websocket.CloseTryAgainLater)
+	readClose(t, c, CloseTryAgainLater)
 }
 
 func TestSendEOFStillDeliversFinalResponse(t *testing.T) {
@@ -480,20 +478,20 @@ func TestSendEOFStillDeliversFinalResponse(t *testing.T) {
 		}, nil
 	})
 	c := connect(t, address, nil)
-	if err := c.WriteMessage(websocket.TextMessage, []byte("request")); err != nil {
+	if err := c.WriteMessage(Text, []byte("request")); err != nil {
 		t.Fatal(err)
 	}
 	if _, data, err := c.ReadMessage(); err != nil || string(data) != "last" {
 		t.Fatalf("final response %q, %v", data, err)
 	}
-	readClose(t, c, websocket.CloseNormalClosure)
+	readClose(t, c, CloseNormal)
 }
 
 func TestInvalidUpstreamText(t *testing.T) {
 	address := serve(t, &Server{}, func(ctx context.Context) (Stream, error) {
 		return testStream{recv: func() ([]byte, error) { return []byte{0xff}, nil }}, nil
 	})
-	readClose(t, connect(t, address, nil), websocket.CloseInternalServerErr)
+	readClose(t, connect(t, address, nil), CloseInternalError)
 }
 
 func TestUpgradeHeadersAndLog(t *testing.T) {
@@ -519,7 +517,7 @@ func TestUpgradeHeadersAndLog(t *testing.T) {
 		}, nil)
 	}))
 	defer h.Close()
-	c, resp, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(h.URL, "http")+"/session", http.Header{"X-Route": {"untrusted"}})
+	c, resp, err := (&Dialer{Header: http.Header{"X-Route": {"untrusted"}}}).Dial(t.Context(), "ws"+strings.TrimPrefix(h.URL, "http")+"/session")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,10 +553,10 @@ func TestPingKeepsIdleSessionOpen(t *testing.T) {
 	s := &Server{PingInterval: 10 * time.Millisecond, ReadTimeout: 50 * time.Millisecond}
 	c := connect(t, serve(t, s, idle), nil)
 	pings := 0
-	c.SetPingHandler(func(data string) error {
+	c.onPing = func([]byte) bool {
 		pings++
-		return c.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
-	})
+		return true
+	}
 	// The client sends no messages, only pongs, for several read timeouts.
 	if err := c.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
 		t.Fatal(err)
@@ -575,17 +573,17 @@ func TestPingKeepsIdleSessionOpen(t *testing.T) {
 func TestUnansweredPingsClose(t *testing.T) {
 	s := &Server{PingInterval: 10 * time.Millisecond}
 	c := connect(t, serve(t, s, idle), nil)
-	c.SetPingHandler(func(string) error { return nil }) // never answer
-	readClose(t, c, websocket.CloseGoingAway)
+	c.onPing = func([]byte) bool { return false } // never answer
+	readClose(t, c, CloseGoingAway)
 }
 
 func TestPingsDisabled(t *testing.T) {
 	s := &Server{PingInterval: -1}
 	c := connect(t, serve(t, s, idle), nil)
-	c.SetPingHandler(func(string) error {
+	c.onPing = func([]byte) bool {
 		t.Error("ping sent with pings disabled")
-		return nil
-	})
+		return false
+	}
 	if err := c.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
@@ -616,5 +614,28 @@ func TestProblemCode(t *testing.T) {
 		if got := problemCode(status); got != want {
 			t.Errorf("problemCode(%d) = %s, want %s", status, got, want)
 		}
+	}
+}
+
+func TestProtocolErrorCloses1002(t *testing.T) {
+	c := connect(t, serve(t, new(Server), idle), nil)
+	// A text frame with the reserved RSV1 bit, masked as a client must.
+	if _, err := c.conn.Write([]byte{0xc1, 0x80, 0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	readClose(t, c, CloseProtocolError)
+	if got := protocolError("x").Error(); got != "websocket: protocol error: x" {
+		t.Fatal(got)
+	}
+}
+
+func TestClientCloseCodeEchoed(t *testing.T) {
+	c := connect(t, serve(t, new(Server), idle), nil)
+	if err := c.WriteClose(4001, "app reason"); err != nil {
+		t.Fatal(err)
+	}
+	readClose(t, c, 4001)
+	if got := (clientClose{}).Error(); got != context.Canceled.Error() {
+		t.Fatal(got)
 	}
 }

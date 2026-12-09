@@ -8,8 +8,6 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/gorilla/websocket"
 )
 
 // ErrInvalidMessage is the error a Stream's Send returns for a message it
@@ -18,7 +16,6 @@ import (
 var ErrInvalidMessage = errors.New("invalid message")
 
 var (
-	errInvalidText    = errors.New("invalid UTF-8")
 	errBinary         = errors.New("expected a text message")
 	errText           = errors.New("expected a binary message")
 	errBusy           = errors.New("upstream cannot accept more messages")
@@ -65,30 +62,24 @@ type frame struct {
 	end    bool
 }
 
+// clientClose is a close frame from the client. The session answers with
+// the same code; upstream sees a cancellation.
 type clientClose struct{ code int }
 
 func (clientClose) Error() string { return context.Canceled.Error() }
 func (clientClose) Unwrap() error { return context.Canceled }
 
-func (s *Server) bridge(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, open func(context.Context) (Stream, error)) {
+func (s *Server) bridge(ctx context.Context, cancel context.CancelCauseFunc, conn *Conn, open func(context.Context) (Stream, error)) {
 	// Buffer a small burst while the gRPC sender is blocked. Once full, pause
 	// reads briefly to push back on the peer without delaying control frames
 	// or disconnect detection indefinitely.
 	input := make(chan frame, 4)
 	readDone := make(chan struct{})
-	conn.SetReadLimit(s.messageLimit())
-	replyClose := conn.CloseHandler()
-	conn.SetCloseHandler(func(code int, text string) error {
-		if code == websocket.CloseNormalClosure || code == websocket.CloseGoingAway {
-			// Let the bridge cancel the upstream before acknowledging the close.
-			return clientClose{code: code}
-		}
-		return replyClose(code, text)
-	})
+	conn.controlTimeout = s.writeTimeout()
 	idle := s.idleTimeout()
 	if idle > 0 {
-		// Pong handlers run on the reading goroutine, which owns the deadline.
-		conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(idle)) })
+		// Pongs arrive on the reading goroutine, which owns the deadline.
+		conn.onPong = func() { conn.SetReadDeadline(time.Now().Add(idle)) }
 	}
 	go func() {
 		defer close(readDone)
@@ -116,7 +107,8 @@ func (s *Server) bridge(ctx context.Context, cancel context.CancelCauseFunc, con
 
 	code, reason := closeReason(context.Cause(ctx))
 	deadline := time.Now().Add(min(time.Second, s.writeTimeout()))
-	conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), deadline)
+	// A client's close is acknowledged only now, after upstream was canceled.
+	conn.writeClose(code, reason, deadline)
 	// The reader may have an idle deadline of its own. Enforce the shutdown
 	// deadline independently even when a peer keeps sending data instead of an ACK.
 	force := time.AfterFunc(time.Until(deadline), func() { conn.Close() })
@@ -147,9 +139,9 @@ func forwardInput(ctx context.Context, stream Stream, input <-chan frame, binary
 	}
 }
 
-// ping sends a ping frame every interval until ctx ends. WriteControl may run
-// concurrently with the message writer.
-func (s *Server) ping(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, interval time.Duration) {
+// ping sends a ping frame every interval until ctx ends. A ping waits for a
+// message being written, up to the write timeout.
+func (s *Server) ping(ctx context.Context, cancel context.CancelCauseFunc, conn *Conn, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -157,7 +149,7 @@ func (s *Server) ping(ctx context.Context, cancel context.CancelCauseFunc, conn 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(s.writeTimeout())); err != nil {
+			if err := conn.writeFrame(opPing, nil, time.Now().Add(s.writeTimeout())); err != nil {
 				cancel(err)
 				return
 			}
@@ -165,7 +157,7 @@ func (s *Server) ping(ctx context.Context, cancel context.CancelCauseFunc, conn 
 	}
 }
 
-func (s *Server) read(ctx context.Context, conn *websocket.Conn, input chan<- frame, idle time.Duration) error {
+func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle time.Duration) error {
 	wait := s.QueueWait
 	if wait <= 0 {
 		wait = 250 * time.Millisecond
@@ -176,6 +168,9 @@ func (s *Server) read(ctx context.Context, conn *websocket.Conn, input chan<- fr
 			conn.SetReadDeadline(time.Now().Add(idle))
 		}
 		kind, data, err := conn.ReadMessage()
+		if closed, ok := errors.AsType[*CloseError](err); ok {
+			return clientClose{code: closed.Code}
+		}
 		if err != nil {
 			return err
 		}
@@ -184,15 +179,14 @@ func (s *Server) read(ctx context.Context, conn *websocket.Conn, input chan<- fr
 			// peer acknowledges or the shared close deadline expires.
 			continue
 		}
-		text := kind == websocket.TextMessage
+		// Conn has checked that text is valid UTF-8.
+		text := kind == Text
 		empty := text && len(data) == 0 // the half-close signal
 		switch {
 		case halfClosed && empty:
 			continue
 		case halfClosed:
 			return errAfterHalfClose
-		case text && !utf8.Valid(data):
-			return errInvalidText
 		}
 		halfClosed = empty
 		if err := enqueue(ctx, input, frame{data: data, binary: !text, end: empty}, wait); errors.Is(err, errBusy) {
@@ -219,10 +213,10 @@ func enqueue(ctx context.Context, input chan<- frame, data frame, wait time.Dura
 	}
 }
 
-func (s *Server) write(ctx context.Context, conn *websocket.Conn, recv func() ([]byte, error), binary bool) error {
-	kind := websocket.TextMessage
+func (s *Server) write(ctx context.Context, conn *Conn, recv func() ([]byte, error), binary bool) error {
+	var kind byte = opText
 	if binary {
-		kind = websocket.BinaryMessage
+		kind = opBinary
 	}
 	for ctx.Err() == nil {
 		data, err := recv()
@@ -230,13 +224,12 @@ func (s *Server) write(ctx context.Context, conn *websocket.Conn, recv func() ([
 			return err
 		}
 		if int64(len(data)) > s.messageLimit() {
-			return websocket.ErrReadLimit
+			return errMessageTooBig
 		}
 		if !binary && !utf8.Valid(data) {
 			return errors.New("upstream returned invalid UTF-8")
 		}
-		conn.SetWriteDeadline(time.Now().Add(s.writeTimeout()))
-		if err := conn.WriteMessage(kind, data); err != nil {
+		if err := conn.writeFrame(kind, data, time.Now().Add(s.writeTimeout())); err != nil {
 			return err
 		}
 	}
@@ -249,27 +242,29 @@ func closeReason(err error) (int, string) {
 	}
 	switch {
 	case errors.Is(err, errDraining), errors.Is(err, context.Canceled):
-		return websocket.CloseGoingAway, "session ending"
+		return CloseGoingAway, "session ending"
 	case errors.Is(err, io.EOF):
-		return websocket.CloseNormalClosure, ""
+		return CloseNormal, ""
 	case errors.Is(err, errBinary):
-		return websocket.CloseUnsupportedData, "text required"
+		return CloseUnsupportedData, "text required"
 	case errors.Is(err, errText):
-		return websocket.CloseUnsupportedData, "binary required"
-	case errors.Is(err, websocket.ErrReadLimit):
-		return websocket.CloseMessageTooBig, "message too large"
+		return CloseUnsupportedData, "binary required"
+	case errors.Is(err, errMessageTooBig):
+		return CloseMessageTooBig, "message too large"
 	case errors.Is(err, errBusy):
-		return websocket.CloseTryAgainLater, "upstream busy"
+		return CloseTryAgainLater, "upstream busy"
 	case errors.Is(err, errInvalidText), errors.Is(err, ErrInvalidMessage):
-		return websocket.CloseInvalidFramePayloadData, "invalid message"
+		return CloseInvalidPayload, "invalid message"
 	case errors.Is(err, errAfterHalfClose):
-		return websocket.ClosePolicyViolation, "data after half-close"
+		return ClosePolicyViolation, "data after half-close"
+	case errors.As(err, new(protocolError)):
+		return CloseProtocolError, "protocol error"
 	}
 	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-		return websocket.CloseGoingAway, "idle timeout"
+		return CloseGoingAway, "idle timeout"
 	}
-	if coded, ok := errors.AsType[CloseCoder](err); ok && coded.WebSocketCloseCode() == websocket.CloseInvalidFramePayloadData {
-		return websocket.CloseInvalidFramePayloadData, "invalid message"
+	if coded, ok := errors.AsType[CloseCoder](err); ok && coded.WebSocketCloseCode() == CloseInvalidPayload {
+		return CloseInvalidPayload, "invalid message"
 	}
-	return websocket.CloseInternalServerErr, "stream failed"
+	return CloseInternalError, "stream failed"
 }

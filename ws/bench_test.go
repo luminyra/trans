@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gorilla/websocket"
 )
 
 // echoStream returns every message it is sent.
@@ -52,7 +50,7 @@ func BenchmarkEcho(b *testing.B) {
 				}, nil)
 			}))
 			defer srv.Close()
-			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			conn, _, err := new(Dialer).Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"))
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -61,7 +59,7 @@ func BenchmarkEcho(b *testing.B) {
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			for b.Loop() {
-				if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				if err := conn.WriteMessage(Text, msg); err != nil {
 					b.Fatal(err)
 				}
 				if _, _, err := conn.ReadMessage(); err != nil {

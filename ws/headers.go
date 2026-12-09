@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// Gorilla writes the 101 response directly to the hijacked connection. Preserve
+// The 101 response goes directly to the hijacked connection. Preserve
 // middleware response fields, while keeping framing and WS negotiation with
-// the upgrader and excluding any fields nominated by Connection. A
+// upgrade and excluding any fields nominated by Connection. A
 // Sec-WebSocket-Protocol the caller chose is kept when the client offered it.
 func handshakeHeaders(source http.Header, r *http.Request) http.Header {
 	headers := make(http.Header)

@@ -7,23 +7,23 @@
 // client message half-closes the stream. The server bounds message sizes and
 // the inbound queue, checks the origin, keeps idle sessions open with pings
 // and drains sessions on [Server.Shutdown].
+//
+// [Dialer] opens client connections for tests and Go programs. The package
+// implements RFC 6455 with the standard library only. It negotiates no
+// extensions, so messages are not compressed.
 package ws
 
 import (
-	"bufio"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 var errDraining = errors.New("server is draining")
@@ -67,7 +67,7 @@ type Server struct {
 
 type session struct {
 	cancel context.CancelCauseFunc
-	conn   *websocket.Conn // guarded by Server.mu
+	conn   *Conn // guarded by Server.mu
 }
 
 // Serve upgrades r and opens one upstream stream. Send and Recv run concurrently,
@@ -103,15 +103,12 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, open func(context
 	if policy == nil {
 		policy = sameOrigin
 	}
-	upgrader := websocket.Upgrader{
-		CheckOrigin: policy, HandshakeTimeout: s.writeTimeout(),
-		Error: func(w http.ResponseWriter, _ *http.Request, status int, _ error) {
-			w.Header().Set("Sec-WebSocket-Version", "13")
-			reject(w, status)
-		},
+	conn, err := upgrade(w, r, handshakeHeaders(w.Header(), r), policy, s.writeTimeout(), s.messageLimit())
+	if status, ok := errors.AsType[statusError](err); ok {
+		w.Header().Set("Sec-WebSocket-Version", "13")
+		reject(w, int(status))
+		return
 	}
-	headers := handshakeHeaders(w.Header(), r)
-	conn, err := upgrader.Upgrade(upgradeWriter{w}, r, headers)
 	if err != nil {
 		return
 	}
@@ -171,14 +168,6 @@ func problemCode(status int) string {
 		return "INVALID_ARGUMENT"
 	}
 	return "INTERNAL"
-}
-
-// upgradeWriter preserves hijacking through ResponseWriter middleware that
-// implements Unwrap, including access logging middleware.
-type upgradeWriter struct{ http.ResponseWriter }
-
-func (w upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
 func sameOrigin(r *http.Request) bool {
