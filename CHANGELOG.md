@@ -8,10 +8,29 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.1.1] - 2026-12-09
+
+Released as `rest/v0.1.1`.
+
 ### Changed
 
 - `rest.Mount` allows one call per endpoint. A second call panics even after gateway shutdown.
 - The gateway handles gRPC detail encoding failures directly when writing errors. Custom JSON bodies and the default problem fallback retain their wire behavior.
+
+## [rpc 0.1.1] - 2026-12-09
+
+Released as `rpc/v0.1.1`.
+
+### Changed
+
+- An endpoint records its gateway mount, so `rest.Mount` can reject a second mount.
+- `Public` keeps the filtered status of a native gRPC error and adds the business reason only through the shared error filter.
+
+## [0.2.1] - 2026-12-09
+
+### Added
+
+- An internal mount record shared by `rpc` endpoints and `rest` gateways.
 
 ## [proto 0.2.0] - 2026-12-09
 
