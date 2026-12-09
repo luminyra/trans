@@ -286,7 +286,7 @@ func ExampleOptions_middleware() {
 	unary, stream := mw.ServerChain(mw.Recover(nil), mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}))
 	endpoint := rpc.NewEndpoint(":9090", rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream})
 	defer endpoint.Close()
-	gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID", "X-Tenant"}})
+	gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID"}})
 	defer gw.Shutdown(context.Background())
 	fmt.Println(len(unary), len(stream))
 	// Output: 3 3
