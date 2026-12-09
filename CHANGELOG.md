@@ -24,7 +24,7 @@ Released as `rpc/v0.1.1`.
 ### Changed
 
 - An endpoint records its gateway mount, so `rest.Mount` can reject a second mount.
-- `Public` keeps the filtered status of a native gRPC error and adds the business reason only through the shared error filter.
+- Requires `trans` v0.2.1.
 
 ## [0.2.1] - 2026-12-09
 
