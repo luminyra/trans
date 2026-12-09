@@ -8,13 +8,7 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-Planned versions: `rpc/v0.1.0`, `rest/v0.1.0` and `proto/v0.2.0`, after `disc` v0.1.0 is published.
-
-### rpc/v0.1.0
-
-- Native endpoints, health, discovery, TLS, load balancing, error filtering, stats handlers and interceptor chains.
-- `HTTPProblem` returns a mapped HTTP problem and any gRPC detail encoding error to callers that render their own response.
-- `rpc/mw` provides server and client middleware, including metadata propagation, authentication, time limits, load shedding and contract-aware retries.
+Planned versions: `rest/v0.1.0` and `proto/v0.2.0`.
 
 ### rest/v0.1.0
 
@@ -25,9 +19,19 @@ Planned versions: `rpc/v0.1.0`, `rest/v0.1.0` and `proto/v0.2.0`, after `disc` v
 
 - Generated registrations use `rest.Gateway` and the generator validates routes with `rest/route`. Existing annotations, registration function names and file suffixes are preserved.
 
+## [rpc 0.1.0] - 2026-12-09
+
+Released as `rpc/v0.1.0`.
+
+### Added
+
+- Native endpoints, health, discovery, TLS, load balancing, error filtering, stats handlers and interceptor chains.
+- `HTTPProblem` returns a mapped HTTP problem and any gRPC detail encoding error to callers that render their own response.
+- `rpc/mw` provides server and client middleware, including metadata propagation, authentication, time limits, load shedding and contract-aware retries.
+
 ## [0.2.0] - 2026-12-09
 
-Released as `v0.2.0` and `ws/v0.2.0`. The `rpc`, `rest` and `proto` modules follow; see Unreleased.
+Released as `v0.2.0` and `ws/v0.2.0`. The `rpc`, `rest` and `proto` modules are released separately.
 
 ### Changed
 
