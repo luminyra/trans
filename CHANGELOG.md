@@ -8,11 +8,6 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-### Planned for v0.3.0
-
-- Added the standard-library-only `veto` dependency. `Public` maps its validation errors to HTTP 400 with `google.rpc.BadRequest` field details.
-- `ReadJSON` calls the destination's `Validate() error` method after successful decoding and returns its error unchanged.
-
 ### Planned for rpc/v0.2.0
 
 - Validate unary requests and each received stream message when they implement `Validate() error`. Application interceptors run first.
@@ -22,6 +17,16 @@ names the module it affects when that is not the root module.
 
 - Requires `rpc` v0.2.0.
 - Added coverage for validation details through unary and client-streaming HTTP bindings.
+
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- `Public` maps a `veto` validation error to HTTP 400 with `google.rpc.BadRequest` field details. The root module now depends on `veto`, which uses only the standard library.
+
+### Changed
+
+- `ReadJSON` calls the destination's `Validate() error` method after successful decoding and returns its error unchanged.
 
 ## [rest 0.1.1] - 2026-12-09
 
