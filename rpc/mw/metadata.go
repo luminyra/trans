@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type propagationKey struct{}
@@ -27,10 +29,11 @@ func requestID() string {
 }
 
 // Propagate selects incoming metadata for downstream calls. It always selects
-// x-request-id and x-tenant, generating a UUIDv7 when the request ID is empty.
+// x-request-id, generating a UUIDv7 when the request ID is empty. It selects
+// other keys only when the caller lists them.
 // Log attribute providers can read the values with metadata.ValueFromIncomingContext.
 func Propagate(keys ...string) Server {
-	selected := append(slices.Clone(keys), "x-request-id", "x-tenant")
+	selected := append(slices.Clone(keys), "x-request-id")
 	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
 		incoming, _ := metadata.FromIncomingContext(ctx)
 		if incoming == nil {
@@ -48,6 +51,51 @@ func Propagate(keys ...string) Server {
 		}
 		return next(context.WithValue(ctx, propagationKey{}, fields))
 	})
+}
+
+// Bearer replaces the authorization metadata on outgoing unary and streaming
+// RPCs with a bearer token from src. Token acquisition failures return
+// Unauthenticated. The token is plaintext metadata, so use TLS or an
+// encrypted service mesh in production.
+func Bearer(src interface {
+	Token(context.Context) (string, error)
+}) Client {
+	authorize := func(ctx context.Context) (context.Context, error) {
+		token, err := src.Token(ctx)
+		if err != nil {
+			return ctx, bearerError{cause: err}
+		}
+		md, _ := metadata.FromOutgoingContext(ctx)
+		if md == nil {
+			md = metadata.MD{}
+		}
+		md.Set("authorization", "Bearer "+token)
+		return metadata.NewOutgoingContext(ctx, md), nil
+	}
+	return Client{
+		Unary: func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			ctx, err := authorize(ctx)
+			if err != nil {
+				return err
+			}
+			return invoke(ctx, method, req, reply, cc, opts...)
+		},
+		Stream: func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			ctx, err := authorize(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return streamer(ctx, desc, cc, method, opts...)
+		},
+	}
+}
+
+type bearerError struct{ cause error }
+
+func (e bearerError) Error() string { return "obtain bearer token" }
+func (e bearerError) Unwrap() error { return e.cause }
+func (e bearerError) GRPCStatus() *status.Status {
+	return status.New(codes.Unauthenticated, e.Error())
 }
 
 // PropagateOutgoing copies the metadata selected by Propagate to outgoing RPCs.

@@ -45,6 +45,55 @@ func clientCall(m mw.Client, stream bool, ctx context.Context, method string, cc
 	})
 }
 
+type tokenSource func(context.Context) (string, error)
+
+func (t tokenSource) Token(ctx context.Context) (string, error) { return t(ctx) }
+
+func TestBearer(t *testing.T) {
+	const token = "test-outgoing-credential"
+	const prior = "test-original-credential"
+	for _, stream := range []bool{false, true} {
+		for _, ctx := range []context.Context{
+			t.Context(),
+			metadata.NewOutgoingContext(t.Context(), metadata.Pairs(
+				"authorization", "Bearer "+prior, "authorization", "second", "x-request-id", "kept",
+			)),
+		} {
+			calls := 0
+			m := mw.Bearer(tokenSource(func(c context.Context) (string, error) {
+				if c != ctx {
+					t.Error("token source did not receive the RPC context")
+				}
+				calls++
+				return token, nil
+			}))
+			existing, _ := metadata.FromOutgoingContext(ctx)
+			err := clientCall(m, stream, ctx, method, nil, func(c context.Context, _ ...grpc.CallOption) error {
+				md, _ := metadata.FromOutgoingContext(c)
+				if !slices.Equal(md.Get("authorization"), []string{"Bearer " + token}) ||
+					!slices.Equal(md.Get("x-request-id"), existing.Get("x-request-id")) {
+					t.Error("bearer metadata did not replace authorization and preserve other metadata")
+				}
+				return nil
+			})
+			after, _ := metadata.FromOutgoingContext(ctx)
+			if err != nil || calls != 1 || !slices.Equal(existing.Get("authorization"), after.Get("authorization")) {
+				t.Fatal("bearer interceptor changed the original context or called its source more than once")
+			}
+		}
+		cause := errors.New(token)
+		m := mw.Bearer(tokenSource(func(context.Context) (string, error) { return "", cause }))
+		err := clientCall(m, stream, t.Context(), method, nil, func(context.Context, ...grpc.CallOption) error {
+			t.Error("RPC proceeded without a bearer token")
+			return nil
+		})
+		if status.Code(err) != codes.Unauthenticated || status.Convert(err).Message() != "obtain bearer token" ||
+			!errors.Is(err, cause) || strings.Contains(err.Error(), token) {
+			t.Fatal("bearer token error lost its cause, exposed it, or returned the wrong status")
+		}
+	}
+}
+
 func TestTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, stream := range []bool{false, true} {
