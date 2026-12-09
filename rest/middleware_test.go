@@ -1,4 +1,4 @@
-package rest_test
+package rest
 
 import (
 	"bytes"
@@ -12,23 +12,9 @@ import (
 	"time"
 
 	"github.com/luminyra/resil"
-	"github.com/luminyra/trans/rest"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/rpc/mw"
-	"google.golang.org/grpc"
-	health "google.golang.org/grpc/health/grpc_health_v1"
 )
-
-type healthService struct {
-	health.UnimplementedHealthServer
-}
-
-func (healthService) Check(_ context.Context, in *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
-	if in.GetService() == "panic" {
-		panic("handler diagnostic")
-	}
-	return &health.HealthCheckResponse{Status: health.HealthCheckResponse_SERVING}, nil
-}
 
 func TestGatewayChain(t *testing.T) {
 	l, _ := resil.NewLimiter(resil.LimiterConfig{Rate: 1, Per: time.Hour, Burst: 3})
@@ -39,13 +25,9 @@ func TestGatewayChain(t *testing.T) {
 		}
 		return ctx, nil
 	}))
-	gateway := rest.New(nil, rest.Options{RPC: rpc.Options{UnaryInterceptors: unary, StreamInterceptors: streams}})
-	client := health.NewHealthClient(gateway.Conn())
-	if err := gateway.Register(rest.Service{Name: "grpc.health.v1.Health", Install: func(r grpc.ServiceRegistrar) { health.RegisterHealthServer(r, healthService{}) }, Bindings: []rest.Binding{
-		rest.Unary("GET /health/{service}", client.Check),
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	// The standard health service is public. Exercise authentication with an
+	// ordinary application method.
+	gateway := localEchoHTTP(t, Options{RPC: rpc.Options{UnaryInterceptors: unary, StreamInterceptors: streams}})
 	ts := httptest.NewServer(gateway)
 	defer ts.Close()
 	for _, tc := range []struct {
@@ -54,7 +36,7 @@ func TestGatewayChain(t *testing.T) {
 	}{
 		{"", "orders", 401}, {"Bearer valid", "orders", 200}, {"Bearer valid", "panic", 500}, {"Bearer valid", "orders", 429},
 	} {
-		req, err := http.NewRequestWithContext(t.Context(), "GET", ts.URL+"/health/"+tc.path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), "GET", ts.URL+"/echo/"+tc.path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +50,7 @@ func TestGatewayChain(t *testing.T) {
 			t.Errorf("%s: %d", tc.path, resp.StatusCode)
 		}
 	}
-	if !strings.Contains(log.String(), "handler diagnostic") {
-		t.Fatal(log.String())
+	if !strings.Contains(log.String(), "handler bug") {
+		t.Fatal("panic was not recorded")
 	}
 }
