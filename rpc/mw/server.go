@@ -79,10 +79,15 @@ func admit(do func(context.Context, func(context.Context) error) error) Server {
 }
 
 // Authenticate verifies the Authorization metadata value and passes the
-// authenticated context to the handler. Authorization failures map to
-// PermissionDenied for SEAL_FORBIDDEN and Unauthenticated for other errors.
+// authenticated context to the handler. Public methods declared with
+// (trans.v1.access) and grpc.health.v1.Health methods bypass verification.
+// Errors from fn map to PermissionDenied for SEAL_FORBIDDEN and
+// Unauthenticated otherwise.
 func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
-	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		if accessOf(method).public {
+			return next(ctx)
+		}
 		var authorization string
 		if values := metadata.ValueFromIncomingContext(ctx, "authorization"); len(values) == 1 {
 			authorization = values[0]
