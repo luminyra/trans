@@ -93,7 +93,8 @@ proto: ## Lint the annotations and check the committed descriptors
 	@set -eu; out=$$(mktemp -d); trap 'rm -r "$$out"' EXIT; \
 	(cd proto && $(BUF) generate -o "$$out"); \
 	cmp proto/trans/v1/binding.pb.go "$$out/trans/v1/binding.pb.go"; \
-	cmp proto/trans/v1/access.pb.go "$$out/trans/v1/access.pb.go"
+	cmp proto/trans/v1/access.pb.go "$$out/trans/v1/access.pb.go"; \
+	cmp proto/testdata/v1/access_fixture.pb.go "$$out/testdata/v1/access_fixture.pb.go"
 
 example-check: ## Verify the runnable examples and enforce coverage
 	$(call in_modules,$(GO) vet $$pkgs && \

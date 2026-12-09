@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package testdata.v1;
+
+import "trans/v1/access.proto";
+
+option go_package = "github.com/luminyra/trans/proto/testdata/v1;accessfixturev1";
+
+service AccessFixtureService {
+  rpc Open(OpenRequest) returns (OpenResponse) {
+    option (trans.v1.access) = {
+      public: true
+      scopes: ["ignored"]
+    };
+  }
+
+  rpc Authenticated(AuthenticatedRequest) returns (AuthenticatedResponse) {
+    option (trans.v1.access) = {};
+  }
+
+  rpc Restricted(RestrictedRequest) returns (RestrictedResponse) {
+    option (trans.v1.access) = {
+      scopes: [
+        "orders.read",
+        "orders.write"
+      ]
+    };
+  }
+
+  rpc Undeclared(UndeclaredRequest) returns (UndeclaredResponse);
+}
+
+message OpenRequest {}
+message OpenResponse {}
+message AuthenticatedRequest {}
+message AuthenticatedResponse {}
+message RestrictedRequest {}
+message RestrictedResponse {}
+message UndeclaredRequest {}
+message UndeclaredResponse {}
