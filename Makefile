@@ -90,6 +90,7 @@ examples: ## Run the public examples and the programs under examples/
 
 proto: ## Lint the annotations and check the committed descriptors
 	cd proto && $(BUF) lint && $(BUF) format --diff --exit-code
+	cd proto && $(GO) test -count=1 -run='^Example' ./trans/v1
 	@set -eu; out=$$(mktemp -d); trap 'rm -r "$$out"' EXIT; \
 	(cd proto && $(BUF) generate -o "$$out"); \
 	cmp proto/trans/v1/binding.pb.go "$$out/trans/v1/binding.pb.go"; \

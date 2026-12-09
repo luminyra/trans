@@ -501,12 +501,23 @@ app.Add(srv.Cleanup("inventory-client", func(context.Context) error { return con
 
 ```go
 unary, stream := mw.ServerChain(mw.Recover(logger), mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}),
-    mw.Limit(limiter), mw.Bulkhead(bulkhead), mw.Authenticate(verifier.Authenticate))
+    mw.Limit(limiter), mw.Bulkhead(bulkhead),
+    mw.Authenticate(verifier.Authenticate), mw.Authorize(seal.RequireScopes))
 endpoint := rpc.NewEndpoint(":9090", rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream})
-gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID", "X-Tenant"}})
+gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID"}})
 ```
 
-Use `mw.Skip` to exempt named methods from an interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status. Hedging is limited to read-only unary methods. The outer client timeout covers all attempts.
+Import `trans/v1/access.proto` in the service contract and add `(trans.v1.access)`
+to every method covered by this chain. Use `{public: true}` for public methods,
+`{}` for any authenticated caller, and `{scopes: ["orders.read"]}` to require a
+scope. Omission returns `PermissionDenied`. The standard gRPC health methods
+are public. Tenant identity comes from the verified token's `tid` claim.
+
+Use `mw.Bearer` on the outgoing connection with a token source such as
+`seal.Forward`. `mw.Propagate` selects `x-request-id` by default. For legacy
+forwarding, explicitly select `x-tenant` with `mw.Propagate("x-tenant")`.
+
+Use `mw.Skip` to exempt named methods from a specific interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status. Hedging is limited to read-only unary methods. The outer client timeout covers all attempts.
 
 ## Without Protobuf
 

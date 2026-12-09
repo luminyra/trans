@@ -8,6 +8,17 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Planned for rpc/v0.3.0
+
+- Added `mw.Bearer` for unary and streaming clients and `mw.Authorize` for method-level access declarations.
+- `mw.Authenticate` bypasses verification for declared public methods and gRPC health methods. It maps `SEAL_FORBIDDEN` to `PermissionDenied`.
+- **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
+
+### Planned for proto/v0.3.0
+
+- Added `trans/v1/access.proto` and the `(trans.v1.access)` method option for public, authenticated, and scope-restricted methods.
+- Access compatibility tests require `rpc` v0.3.0.
+
 ## [rest 0.1.2] - 2026-12-10
 
 Released as `rest/v0.1.2`.
