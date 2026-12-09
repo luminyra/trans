@@ -18,6 +18,11 @@ names the module it affects when that is not the root module.
 - Validate unary requests and each received stream message when they implement `Validate() error`. Application interceptors run first.
 - Report veto errors as `InvalidArgument` with one `google.rpc.BadRequest` detail. Ordinary validation errors follow the existing public error filter.
 
+### Planned for rest/v0.1.2
+
+- Requires `rpc` v0.2.0.
+- Added coverage for validation details through unary and client-streaming HTTP bindings.
+
 ## [rest 0.1.1] - 2026-12-09
 
 Released as `rest/v0.1.1`.
