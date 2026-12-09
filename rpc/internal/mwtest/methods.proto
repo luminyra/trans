@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package mwtest.v1;
+
+option go_package = "github.com/luminyra/trans/rpc/internal/mwtest";
+
+message Order { string id = 1; }
+
+service Orders {
+  rpc Get(Order) returns (Order) { option idempotency_level = NO_SIDE_EFFECTS; }
+  rpc Reserve(Order) returns (Order) { option idempotency_level = IDEMPOTENT; }
+  rpc Create(Order) returns (Order) {}
+}

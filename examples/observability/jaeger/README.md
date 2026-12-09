@@ -14,7 +14,7 @@ docker compose up -d --build
 ## Send a request and find its trace
 
 ```sh
-curl -fsS --retry 5 --retry-connrefused -w '\n' http://127.0.0.1:8080/v1/health/orders
+curl -fsS --retry 5 --retry-connrefused -w '\n' http://127.0.0.1:8080/v1/health/orders.v1.OrderService
 docker compose logs --tail=5 --no-log-prefix backend
 ```
 

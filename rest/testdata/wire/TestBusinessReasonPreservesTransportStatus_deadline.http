@@ -1,0 +1,5 @@
+504
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"type":"https://orders.example.com/problems/payment-declined","title":"Gateway Timeout","status":504,"detail":"context deadline exceeded","code":"DEADLINE_EXCEEDED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PAYMENT_DECLINED","domain":"orders.example.com"}]}

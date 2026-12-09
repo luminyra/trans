@@ -1,0 +1,122 @@
+package mw
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/luminyra/errs"
+	"github.com/luminyra/resil"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// Recover logs panics with a stack trace and returns a generic Internal status.
+// A nil logger uses slog.Default.
+func Recover(logger *slog.Logger) Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		var result error
+		if err := errs.Recover(func() { result = next(ctx) }); err != nil {
+			logger.ErrorContext(ctx, "RPC handler panicked", "rpc.method", method, "err", err)
+			return status.Error(codes.Internal, "internal server error")
+		}
+		return result
+	})
+}
+
+// DeadlineConfig bounds unary and streaming RPC lifetimes.
+type DeadlineConfig struct {
+	// Default applies to unary calls without a deadline. The default is 10 seconds.
+	Default time.Duration
+	// Max caps the lifetime of every RPC. The default is 60 seconds.
+	Max time.Duration
+}
+
+// Deadline sets missing unary deadlines and caps all RPC deadlines at Max.
+func Deadline(cfg DeadlineConfig) Server {
+	if cfg.Default <= 0 {
+		cfg.Default = 10 * time.Second
+	}
+	if cfg.Max <= 0 {
+		cfg.Max = time.Minute
+	}
+	return wrapServer(func(ctx context.Context, _ string, stream bool, next func(context.Context) error) error {
+		bound := cfg.Max
+		deadline, ok := ctx.Deadline()
+		if ok && time.Until(deadline) <= bound {
+			return next(ctx)
+		}
+		if !ok && !stream {
+			bound = min(cfg.Default, bound)
+		}
+		ctx, cancel := context.WithTimeout(ctx, bound)
+		defer cancel()
+		return next(ctx)
+	})
+}
+
+// Limit limits the rate of incoming RPCs using l.
+func Limit(l *resil.Limiter) Server { return admit(l.Do) }
+
+// Bulkhead limits concurrent RPC handlers using b.
+func Bulkhead(b *resil.Bulkhead) Server { return admit(b.Do) }
+
+func admit(do func(context.Context, func(context.Context) error) error) Server {
+	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+		err := do(ctx, next)
+		if errors.Is(err, resil.ErrRejected) {
+			return status.Error(codes.ResourceExhausted, "RPC capacity exhausted")
+		}
+		return err
+	})
+}
+
+// Authenticate verifies the Authorization metadata value and passes the
+// authenticated context to the handler. Authorization failures map to
+// PermissionDenied and all other authentication failures to Unauthenticated.
+func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
+	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+		var authorization string
+		if values := metadata.ValueFromIncomingContext(ctx, "authorization"); len(values) == 1 {
+			authorization = values[0]
+		}
+		verified, err := fn(ctx, authorization)
+		if err == nil {
+			return next(verified)
+		}
+		if code, _ := errs.Code.From(err); code == "AUTH_FORBIDDEN" {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		return status.Error(codes.Unauthenticated, "unauthenticated")
+	})
+}
+
+// Skip bypasses s for the listed full RPC method names.
+func Skip(s Server, methods ...string) Server {
+	excluded := slices.Clone(methods)
+	var wrapped Server
+	if s.Unary != nil {
+		wrapped.Unary = func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			if slices.Contains(excluded, info.FullMethod) {
+				return handler(ctx, req)
+			}
+			return s.Unary(ctx, req, info, handler)
+		}
+	}
+	if s.Stream != nil {
+		wrapped.Stream = func(impl any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			if slices.Contains(excluded, info.FullMethod) {
+				return handler(impl, ss)
+			}
+			return s.Stream(impl, ss, info, handler)
+		}
+	}
+	return wrapped
+}

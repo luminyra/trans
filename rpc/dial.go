@@ -1,0 +1,125 @@
+package rpc
+
+import (
+	"cmp"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/luminyra/coll"
+	"github.com/luminyra/disc"
+	"github.com/luminyra/resil"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/attributes"
+	"google.golang.org/grpc/balancer/roundrobin"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/resolver"
+	"google.golang.org/grpc/stats"
+)
+
+// ClientOptions configures a connection created by [Dial].
+type ClientOptions struct {
+	// Discoverer supplies instances for disc:///service targets.
+	Discoverer disc.Discoverer
+	// Balancer selects a registered gRPC policy. The default is round_robin.
+	Balancer string
+	// TLS configures transport security. A nil config selects plaintext.
+	TLS *tls.Config
+	// UnaryInterceptors run in order, with the first wrapping the others.
+	UnaryInterceptors []grpc.UnaryClientInterceptor
+	// StreamInterceptors run in order, with the first wrapping the others.
+	StreamInterceptors []grpc.StreamClientInterceptor
+	// StatsHandlers observe RPCs and connections.
+	StatsHandlers []stats.Handler
+	// DialOptions are appended after the options above.
+	DialOptions []grpc.DialOption
+}
+
+// Dial creates a gRPC connection without waiting for a server. Use a standard
+// gRPC target, or disc:/// followed by the full service name to watch a
+// directory. Close the returned connection during application shutdown.
+func Dial(target string, opts ClientOptions) (*grpc.ClientConn, error) {
+	creds := insecure.NewCredentials()
+	if opts.TLS != nil {
+		creds = credentials.NewTLS(opts.TLS)
+	}
+	policy, _ := json.Marshal(cmp.Or(opts.Balancer, roundrobin.Name))
+	options := []grpc.DialOption{
+		grpc.WithTransportCredentials(creds),
+		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{` + string(policy) + `:{}}]}`),
+		grpc.WithChainUnaryInterceptor(opts.UnaryInterceptors...),
+		grpc.WithChainStreamInterceptor(opts.StreamInterceptors...),
+	}
+	if strings.HasPrefix(target, "disc:") {
+		service, ok := strings.CutPrefix(target, "disc:///")
+		if !ok || service == "" || strings.ContainsAny(service, "/?#") || opts.Discoverer == nil {
+			return nil, errors.New("trans: disc:///service requires a service name and a discoverer")
+		}
+		options = append(options, grpc.WithResolvers(directoryBuilder{opts.Discoverer}))
+	}
+	for _, handler := range opts.StatsHandlers {
+		options = append(options, grpc.WithStatsHandler(handler))
+	}
+	return grpc.NewClient(target, append(options, opts.DialOptions...)...)
+}
+
+type directoryBuilder struct{ directory disc.Discoverer }
+
+// Scheme identifies the connection-local discovery resolver.
+func (directoryBuilder) Scheme() string { return "disc" }
+
+// Build starts watching the requested service and publishing addresses to gRPC.
+func (b directoryBuilder) Build(target resolver.Target, conn resolver.ClientConn, _ resolver.BuildOptions) (resolver.Resolver, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &directoryResolver{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		attempt := 1
+		for ctx.Err() == nil {
+			err := b.directory.Watch(ctx, target.Endpoint(), func(instances []disc.Instance) {
+				attempt = 1
+				endpoints := coll.Map(instances, func(inst disc.Instance) resolver.Endpoint {
+					var attrs *attributes.Attributes
+					for k, v := range inst.Meta {
+						attrs = attrs.WithValue(k, v)
+					}
+					return resolver.Endpoint{Addresses: []resolver.Address{{Addr: inst.Addr, Attributes: attrs}}}
+				})
+				// Watch supplies subsequent changes even if gRPC rejects this snapshot.
+				_ = conn.UpdateState(resolver.State{Endpoints: endpoints})
+			})
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				conn.ReportError(err)
+			}
+			timer := time.NewTimer((resil.Retry{MaxDelay: 30 * time.Second}).Backoff(attempt))
+			select {
+			case <-timer.C:
+				attempt++
+			case <-ctx.Done():
+				timer.Stop()
+			}
+		}
+	}()
+	return r, nil
+}
+
+type directoryResolver struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// ResolveNow leaves updates to the running discovery watch.
+func (r *directoryResolver) ResolveNow(resolver.ResolveNowOptions) {}
+
+// Close cancels the watch and waits for its goroutine to exit.
+func (r *directoryResolver) Close() {
+	r.cancel()
+	<-r.done
+}

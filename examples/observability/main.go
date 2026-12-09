@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/luminyra/obs/telemetry"
-	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rest"
+	"github.com/luminyra/trans/rpc"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -32,42 +33,46 @@ func (s *healthService) Check(ctx context.Context, req *healthpb.HealthCheckRequ
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := serve(ctx)
-	stop()
-	if err != nil {
-		log.Fatal(err)
-	}
+	os.Exit(command(context.Background(), "127.0.0.1:8080", "127.0.0.1:9090"))
 }
 
-func serve(ctx context.Context) (err error) {
-	// region: tracing
+func command(ctx context.Context, httpAddr, grpcAddr string) int {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	err := serve(ctx, httpAddr, grpcAddr)
+	stop()
+	if err != nil {
+		log.Print(err)
+		return 1
+	}
+	return 0
+}
+
+func serve(ctx context.Context, httpAddr, grpcAddr string) (err error) {
 	tp := sdktrace.NewTracerProvider()
 	ins := telemetry.New(telemetry.WithTracerProvider(tp))
 	logger := slog.New(telemetry.LogMiddleware()(slog.NewJSONHandler(os.Stdout, nil)))
-	opts := trans.Options{
-		UnaryTimeout:  3 * time.Second,
-		StatsHandlers: []stats.Handler{ins.GRPCServerHandler()},
+	opts := rest.Options{
+		UnaryTimeout: 3 * time.Second,
+		RPC:          rpc.Options{StatsHandlers: []stats.Handler{ins.GRPCServerHandler()}},
 		// Make the HTTP span the parent of the in-process RPC span.
-		Propagate: func(ctx context.Context, md trans.MetadataCarrier) {
+		Propagate: func(ctx context.Context, md rpc.MetadataCarrier) {
 			ins.Propagator().Inject(ctx, md)
 		},
 	}
-	rpc := grpc.NewServer(opts.ServerOptions()...)
-	gw := trans.NewGateway(rpc, opts)
-	// endregion
+	server := grpc.NewServer(opts.RPC.ServerOptions()...)
+	gw := rest.New(server, opts)
 
 	handler, err := newHandler(gw, ins, logger)
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:9090")
+	listener, err := net.Listen("tcp", grpcAddr)
 	if err != nil {
 		return err
 	}
-	web := &http.Server{Addr: "127.0.0.1:8080", Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	web := &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	served := make(chan error, 2)
-	go func() { served <- rpc.Serve(listener) }()
+	go func() { served <- server.Serve(listener) }()
 	go func() { served <- web.ListenAndServe() }()
 	logger.Info("listening", "http", web.Addr, "grpc", listener.Addr().String())
 
@@ -82,23 +87,23 @@ func serve(ctx context.Context) (err error) {
 		err = nil
 	}
 	err = errors.Join(err, gw.Shutdown(shutdown), web.Shutdown(shutdown))
-	rpc.GracefulStop()
+	server.GracefulStop()
 	return errors.Join(err, tp.Shutdown(shutdown))
 }
 
 // newHandler registers the health service and returns the instrumented
 // HTTP handler of the application.
-func newHandler(gw *trans.Gateway, ins *telemetry.Instruments, logger *slog.Logger) (http.Handler, error) {
+func newHandler(gw *rest.Gateway, ins *telemetry.Instruments, logger *slog.Logger) (http.Handler, error) {
 	service := &healthService{Server: health.NewServer(), logger: logger}
-	service.SetServingStatus("orders", healthpb.HealthCheckResponse_SERVING)
+	service.SetServingStatus("orders.v1.OrderService", healthpb.HealthCheckResponse_SERVING)
 	client := healthpb.NewHealthClient(gw.Conn())
-	err := gw.Register(trans.Service{
+	err := gw.Register(rest.Service{
 		Name: healthpb.Health_ServiceDesc.ServiceName,
 		Install: func(r grpc.ServiceRegistrar) {
 			healthpb.RegisterHealthServer(r, service)
 		},
-		Bindings: []trans.Binding{
-			trans.Unary("GET /v1/health/{service}", client.Check),
+		Bindings: []rest.Binding{
+			rest.Unary("GET /v1/health/{service}", client.Check),
 		},
 	})
 	if err != nil {

@@ -20,18 +20,21 @@ import (
 
 const shutdownTimeout = 5 * time.Second
 
-func main() {
-	if len(os.Args) != 2 || (os.Args[1] != "gateway" && os.Args[1] != "backend") {
+func main() { os.Exit(command(context.Background(), os.Args[1:])) }
+
+func command(ctx context.Context, args []string) int {
+	if len(args) != 1 || (args[0] != "gateway" && args[0] != "backend") {
 		fmt.Fprintln(os.Stderr, "usage: demo gateway|backend")
-		os.Exit(2)
+		return 2
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1])
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, args[0])
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context, role string) (err error) {

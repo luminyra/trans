@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/luminyra/obs/telemetry"
-	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rest"
+	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -28,18 +29,18 @@ func gateway(ctx context.Context, ins *telemetry.Instruments, logger *slog.Logge
 	const pattern = "GET /v1/health/{service}"
 	// The gateway only serves HTTP, so it has no gRPC server of its own:
 	// the binding calls the remote implementation through conn.
-	gw := trans.NewGateway(nil, trans.Options{
+	gw := rest.New(nil, rest.Options{
 		Conn:         conn,
 		UnaryTimeout: 5 * time.Second,
 		// Make the HTTP span the parent of the RPC span.
-		Propagate: func(ctx context.Context, md trans.MetadataCarrier) {
+		Propagate: func(ctx context.Context, md rpc.MetadataCarrier) {
 			ins.Propagator().Inject(ctx, md)
 		},
 	})
 	client := healthpb.NewHealthClient(gw.Conn())
-	err = gw.Register(trans.Service{
+	err = gw.Register(rest.Service{
 		Name:     healthpb.Health_ServiceDesc.ServiceName,
-		Bindings: []trans.Binding{trans.Unary(pattern, client.Check)},
+		Bindings: []rest.Binding{rest.Unary(pattern, client.Check)},
 	})
 	if err != nil {
 		return err

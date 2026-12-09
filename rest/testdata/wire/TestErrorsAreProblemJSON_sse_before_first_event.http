@@ -1,0 +1,5 @@
+500
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Internal Server Error","status":500,"detail":"Internal Server Error","code":"INTERNAL"}

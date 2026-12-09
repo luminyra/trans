@@ -1,0 +1,5 @@
+413
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"type":"https://orders.example.com/problems/payment-declined","title":"Request Entity Too Large","status":413,"detail":"Request Entity Too Large","code":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"PAYMENT_DECLINED","domain":"orders.example.com"}]}

@@ -1,0 +1,6 @@
+405
+Allow: POST, PUT
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Method Not Allowed","status":405,"detail":"Method Not Allowed","code":"UNIMPLEMENTED"}

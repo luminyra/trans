@@ -1,0 +1,5 @@
+404
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Not Found","status":404,"detail":"job is missing","code":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"job-42"}]}

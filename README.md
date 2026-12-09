@@ -2,64 +2,113 @@
 
 # trans
 
-trans serves your gRPC services to browsers. Annotate a Protobuf contract once, generate the bindings, and the same implementation answers native gRPC, HTTP/JSON, Server-Sent Events and WebSocket calls.
+| Use case | Module | What it provides |
+| --- | --- | --- |
+| Plain HTTP | `github.com/luminyra/trans` | JSON helpers and the shared error model, using the standard library and errs |
+| Native gRPC | `github.com/luminyra/trans/rpc` | Endpoints, clients, discovery and interceptors in `rpc/mw` |
+| HTTP from a Protobuf contract | `github.com/luminyra/trans/rest` | HTTP/JSON, raw bodies, HTTP streaming, SSE and WebSocket bindings |
 
-- **Try it locally.** Run the [health example](#try-the-health-example) from a source checkout with Go 1.27 or later.
-- **One registration per service.** A generated `Register<Service>Trans` call installs the gRPC service and all of its browser routes together, or nothing at all when a route conflicts.
-- **In-process calls.** Browser requests can call the implementation directly, without a loopback socket or protobuf encoding, while keeping gRPC semantics for metadata, deadlines and errors.
-- **Every RPC shape.** Unary and client-streaming RPCs take JSON or raw `google.api.HttpBody` uploads, server streams answer as newline-delimited JSON, SSE or raw downloads, and bidirectional streams run over WebSocket with ProtoJSON text or binary Protobuf.
-- **HTTP defaults.** Request bodies have a 4 MiB limit. The gateway forwards a small set of headers and returns RFC 9457 problem details on errors. Set `Options.UnaryTimeout` to give unary calls a server-side deadline.
-- **Graceful shutdown.** The gateway, the SSE and WebSocket servers and the native endpoint each drain their own work.
+### Plain HTTP
 
-| Module | Contents |
+Register a handler on a standard `http.ServeMux`. A returned error becomes an `application/problem+json` response.
+
+```go
+missing := trans.Reason("orders.example.com", "ORDER_NOT_FOUND")
+mux := http.NewServeMux()
+mux.Handle("POST /orders:lookup", trans.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
+	var request struct {
+		ID string `json:"id"`
+	}
+	if err := trans.ReadJSON(r, &request); err != nil {
+		return err
+	}
+	if request.ID != "42" {
+		return errs.New("order lookup found no row", trans.Status(trans.NotFound),
+			errs.Public.Attr("order not found"), missing)
+	}
+	return trans.WriteJSON(w, http.StatusOK, request)
+}))
+```
+
+See [ExampleHandlerFunc](example_test.go) for both responses. `ReadJSON` accepts `application/json` and `+json` media types, limits the body to 4 MiB, ignores unknown members like the `rest` gateway, and rejects trailing data.
+
+### Native gRPC
+
+Register native services on the endpoint before starting it. The endpoint publishes aggregate health after the application sets readiness.
+
+```go
+endpoint := rpc.NewEndpoint(":9090", rpc.Options{})
+defer endpoint.Close()
+ordersv1.RegisterOrderServiceServer(endpoint.Server(), impl)
+if err := endpoint.Start(ctx); err != nil {
+	return err
+}
+endpoint.SetReady(true)
+```
+
+### gRPC with browser bindings
+
+Use the generated registration with the gateway. Its native endpoint and in-process browser calls share the RPC options.
+
+```go
+endpoint := rpc.NewEndpoint(":9090", rpc.Options{})
+defer endpoint.Close()
+gw := rest.Mount(endpoint, rest.Options{})
+if err := ordersv1.RegisterOrderServiceTrans(gw, impl); err != nil {
+	return err
+}
+web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second}
+```
+
+The [registration and shutdown example](#3-register-and-serve) starts both listeners.
+
+## Migrate from v0.1
+
+| Previous API | New API |
 | --- | --- |
-| `github.com/luminyra/trans` | Gateway, HTTP/JSON transcoding, the gRPC `Endpoint` and path templates (`route`). Depends on gRPC and Protobuf, not on OpenTelemetry |
-| `github.com/luminyra/trans/sse` | Server-Sent Events over `net/http`. Standard library only |
-| `github.com/luminyra/trans/ws` | WebSocket upgrades and sessions, built on gorilla/websocket |
-| `github.com/luminyra/trans/proto` | The `trans.v1` annotations and the `protoc-gen-go-trans` generator |
+| `trans.Status(codes.NotFound)` | `trans.Status(trans.NotFound)` |
+| `trans.Reason` | `trans.Reason` |
+| `trans.PublicError` | `rpc.Public` for the gRPC status or `trans.Public` for the HTTP problem |
+| `trans.Error` | `*trans.Problem`. Use `Code.String()` for the code name and `Details` for ProtoJSON details. |
+| `trans.Options` interceptor and stats fields | `rpc.Options` |
+| Other `trans.Options` fields | `rest.Options` |
+| `trans.Options.ServerOptions()` | `rpc.Options.ServerOptions()` |
+| `trans.NewEndpoint`, `trans.Endpoint` | `rpc.NewEndpoint`, `rpc.Endpoint` |
+| `endpoint.Gateway()` | `rest.Mount(endpoint, opts)` |
+| `trans.NewGateway` | `rest.New` |
+| `trans.Dial`, `trans.ClientOptions` | `rpc.Dial`, `rpc.ClientOptions` |
+| `trans.MetadataCarrier` | `rpc.MetadataCarrier` |
+| `github.com/luminyra/trans/mw` | `github.com/luminyra/trans/rpc/mw` |
+| `github.com/luminyra/trans/route` | `github.com/luminyra/trans/rest/route` |
+| `Gateway`, `Service`, `Binding`, `Message`, `Unary`, `ServerStream`, `ClientStream`, `SSE`, `WebSocket`, `HTTPOption`, `Body`, `Resume`, `ResponseBody`, `ProtobufSubprotocol`, `SSEServer`, `WebSocketServer`, `WebSocketStream`, `Emitter` | Move from `trans` to `rest`. |
+| Generated registration | Regenerate with the new generator for `*rest.Gateway`. The `Register<Service>Trans` name and `_trans.pb.go` suffix stay the same. |
 
 <p align="center">
   <img src="https://images.luminyra.dev/luminyra/github/trans/cover.webp?v=1" alt="A hand-drawn four-way splitter on paper, with a brass turntable on a blue base and two colored blocks." width="640">
 </p>
 
-## Contents
-
-- [When to use it](#when-to-use-it) · [Try the health example](#try-the-health-example) · [Getting started](#getting-started)
-- [Common tasks](#common-tasks) · [Without Protobuf](#without-protobuf) · [How it works](#how-it-works) · [Performance](#performance) · [API at a glance](#api-at-a-glance)
-
-## When to use it
-
-Use trans when a Go service already speaks gRPC and browsers need to call it too, including streams, without writing a second HTTP layer by hand.
-
-Without a Protobuf contract, the gateway does not apply, but the `sse` and `ws` modules serve event streams and WebSocket sessions from any `net/http` handler; see [Without Protobuf](#without-protobuf).
-
-If you only need unary HTTP/JSON and want a separate proxy process, [grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway) is the established choice. If you can change the client protocol, [Connect](https://connectrpc.com) lets browsers speak a gRPC-compatible protocol directly.
-
 ## Try the health example
 
-From the repository root, run the [health service](examples/health/main.go). It registers one gRPC method, makes two HTTP requests against a temporary local server, prints the results and shuts down.
+Run the [native gRPC health example](examples/health/main.go) from a source checkout with Go 1.27 or later.
 
 ```sh
-go run ./examples/health
+cd examples/health
+go run .
 ```
 
 ```text
-GET /v1/health/jobs -> 200 {"status":"SERVING"}
-GET /v1/health/billing -> 404 {"title":"Not Found","status":404,"detail":"unknown service","code":"NOT_FOUND"}
+NOT_SERVING
+SERVING
 ```
 
-The handler binds `{service}` to the Protobuf request. The service reports `jobs` as healthy and returns gRPC `NOT_FOUND` for `billing`. See the [executable registration example](example_test.go) for the same flow in an HTTP handler test.
-
-For the HTTP binding and streaming guides, see the [trans documentation](https://luminyra.dev/en/docs/trans/).
-
-To send your own HTTP request and find it in Jaeger by its log `trace_id`, run the [Docker Compose example](examples/observability/jaeger/README.md). It starts an HTTP gateway and a separate gRPC backend and shows all three spans in one trace.
+The [gateway registration example](rest/example_test.go) exposes the health service to HTTP and tests both responses. The [Jaeger example](examples/observability/jaeger/README.md) traces an HTTP request through a separate gRPC backend.
 
 ## Getting started
 
 In your Go module, install the runtime and the generator:
 
 ```sh
-go get github.com/luminyra/trans
+go get github.com/luminyra/trans/rpc github.com/luminyra/trans/rest
 go install github.com/luminyra/trans/proto/cmd/protoc-gen-go-trans@latest
 ```
 
@@ -67,36 +116,61 @@ Put the Go binary directory (`go env GOBIN`, or `$(go env GOPATH)/bin` when `GOB
 
 ### 1. Annotate the contract
 
-In a module named `example.com/jobs`, save this contract as `jobs/v1/jobs.proto`. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
+In a module named `example.com/shop`, save this three-RPC contract as `orders/v1/orders.proto`. It queries a single order, lists orders as a stream, and creates orders over a WebSocket session. If your module has a different path, update `go_package` to match it. Each method option declares a browser entry point. An RPC without one is served over native gRPC only.
 
 ```proto
 syntax = "proto3";
 
-package jobs.v1;
+package orders.v1;
 
 import "google/api/annotations.proto";
 import "trans/v1/binding.proto";
 
-option go_package = "example.com/jobs/gen/go/jobs/v1;jobsv1";
+option go_package = "example.com/shop/gen/go/orders/v1;ordersv1";
 
-message GetJobRequest { string id = 1; }
-message Job { string id = 1; }
-message WatchJobsRequest { string after = 1; }
-message JobEvent { string cursor = 1; }
-message ChatMessage { string text = 1; }
+service OrderService {
+  rpc GetOrder(GetOrderRequest) returns (Order) {
+    option (google.api.http) = {get: "/v1/orders/{id}"};
+  }
 
-service JobService {
-  rpc GetJob(GetJobRequest) returns (Job) {
-    option (google.api.http) = {get: "/v1/jobs/{id}"};
+  rpc ListOrders(ListOrdersRequest) returns (stream Order) {
+    option (google.api.http) = {get: "/v1/orders"};
+    option (trans.v1.sse) = {
+      path: "/v1/orders:events"
+      id_field: "id"
+      resume_field: "after"
+    };
   }
-  rpc WatchJobs(WatchJobsRequest) returns (stream JobEvent) {
-    option (trans.v1.sse) = {path: "/v1/jobs:watch", id_field: "cursor", resume_field: "after"};
-  }
-  rpc Chat(stream ChatMessage) returns (stream ChatMessage) {
-    option (trans.v1.ws) = {path: "/v1/chat"};
+
+  rpc OrderSession(stream CreateOrderRequest) returns (stream Order) {
+    option (trans.v1.ws) = {path: "/v1/orders:session"};
   }
 }
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message ListOrdersRequest {
+  string after = 1;
+}
+
+message Order {
+  string id = 1;
+  string sku = 2;
+  string customer = 3;
+  int32 quantity = 4;
+  string status = 5;
+}
+
+message CreateOrderRequest {
+  string sku = 1;
+  string customer = 2;
+  int32 quantity = 3;
+}
 ```
+
+The [full service contract](https://github.com/luminyra/srv/blob/main/examples/service/orders/v1/orders.proto) also supports client-streaming batch creation, raw shipment label uploads, and CSV downloads.
 
 | Entry point | Annotation |
 | --- | --- |
@@ -130,23 +204,23 @@ plugins:
 Generate the code and resolve its Go imports, including the annotation packages:
 
 ```sh
-buf generate --path jobs/v1/jobs.proto
+buf generate --path orders/v1/orders.proto
 go mod tidy
 ```
 
-The file `gen/go/jobs/v1/jobs_trans.pb.go` contains `RegisterJobServiceTrans`. Import `example.com/jobs/gen/go/jobs/v1` as `jobsv1` to register your implementation.
+The file `gen/go/orders/v1/orders_trans.pb.go` contains `RegisterOrderServiceTrans`. Import `example.com/shop/gen/go/orders/v1` as `ordersv1` to register your implementation.
 
 ### 3. Register and serve
 
-The example contract uses both streaming adapters. Add them to the application with `go get github.com/luminyra/trans/sse github.com/luminyra/trans/ws`. Here `impl` is your implementation of the generated `jobsv1.JobServiceServer` interface.
+The example contract uses both streaming adapters. Add them to the application with `go get github.com/luminyra/trans/sse github.com/luminyra/trans/ws`. Here `impl` is your implementation of the generated `ordersv1.OrderServiceServer` interface.
 
 ```go
-endpoint := trans.NewEndpoint(":9090", trans.Options{
+endpoint := rpc.NewEndpoint(":9090", rpc.Options{})
+gw := rest.Mount(endpoint, rest.Options{
 	SSE:       &sse.Server{},
 	WebSocket: &ws.Server{},
 })
-gw := endpoint.Gateway()
-if err := jobsv1.RegisterJobServiceTrans(gw, impl); err != nil {
+if err := ordersv1.RegisterOrderServiceTrans(gw, impl); err != nil {
 	return err
 }
 web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second}
@@ -164,19 +238,19 @@ endpoint.SetReady(false)
 return errors.Join(gw.Shutdown(shutdown), web.Shutdown(shutdown), endpoint.Shutdown(shutdown))
 ```
 
-`endpoint.Gateway()` shares the endpoint's `Options`: the endpoint installs its interceptors and stats handlers on the native server, and the gateway applies them to browser calls, which reach the implementation in-process. Register every service before the servers start. `Register` checks for duplicate services, missing streaming servers and conflicting routes, and installs nothing when a check fails, so services registered earlier keep working.
+`rest.Mount` shares the endpoint's `rpc.Options`: the endpoint installs its interceptors and stats handlers on the native server, and the gateway applies them to browser calls, which reach the implementation in-process. Call `rest.Mount` once and keep the gateway for serving and shutdown. `Register` rejects a service already installed on the endpoint, so a second gateway cannot install it twice. Register every service before the servers start. `Register` checks for duplicate services, missing streaming servers and conflicting routes, and installs nothing when a check fails, so services registered earlier keep working.
 
-Once registration succeeds, call `endpoint.SetReady(true)` when the application is ready (the endpoint starts `NOT_SERVING`), and `endpoint.Start(ctx)` opens the native gRPC listener; `endpoint.Addr()` reports its address. Serve the gateway on the HTTP port, and shut down in the order shown: the gateway drains browser streams before the HTTP server stops, then the endpoint stops gRPC. [luminyra/srv](https://github.com/luminyra/srv) runs this lifecycle for you. The [health example](examples/health/main.go) demonstrates the browser path without a code-generation step.
+Once registration succeeds, call `endpoint.SetReady(true)` when the application is ready (the endpoint starts `NOT_SERVING`), and `endpoint.Start(ctx)` opens the native gRPC listener; `endpoint.Addr()` reports its address. Serve the gateway on the HTTP port, and shut down in the order shown: the gateway drains browser streams before the HTTP server stops, then the endpoint stops gRPC. [luminyra/srv](https://github.com/luminyra/srv) runs this lifecycle for you. The [registration example](rest/example_test.go) demonstrates the browser path through manual bindings.
 
 ## Common tasks
 
 ### Call a server in another process
 
-Set `Options.Conn` to a `*grpc.ClientConn`. Browser bindings then call through that connection instead of in-process, and the remote server's options apply as usual. A gateway that only fronts a remote server needs no gRPC server of its own: create it with `trans.NewGateway(nil, opts)` and register services without `Install`.
+Set `Options.Conn` to a `*grpc.ClientConn`. Browser bindings then call through that connection instead of in-process, and the remote server's options apply as usual. A gateway that only fronts a remote server needs no gRPC server of its own: create it with `rest.New(nil, opts)` and register services without `Install`.
 
 ### Share interceptors and telemetry
 
-Put interceptors and stats handlers, such as `otelgrpc.NewServerHandler()`, in `Options.UnaryInterceptors`, `StreamInterceptors` and `StatsHandlers`. `NewEndpoint` installs them on the native server, and in-process calls run them too, so both paths are handled and observed alike. Other server options, such as credentials or message size limits, go after `opts` in `NewEndpoint` and do not apply in-process. With a server created another way, install them with `opts.ServerOptions()`, which also adds the error filtering and panic recovery that `NewEndpoint` and in-process calls apply, and create the gateway with `trans.NewGateway(server, opts)`.
+Put interceptors and stats handlers, such as `otelgrpc.NewServerHandler()`, in `rpc.Options.UnaryInterceptors`, `StreamInterceptors` and `StatsHandlers`. `NewEndpoint` installs them on the native server, and in-process calls run them too, so both paths are handled and observed alike. Other server options, such as credentials or message size limits, go after `opts` in `NewEndpoint` and do not apply in-process. With a server created another way, install them with `opts.ServerOptions()`, which also adds the error filtering and panic recovery that `NewEndpoint` and in-process calls apply, and create the gateway with `rest.New(server, rest.Options{RPC: opts})`.
 
 To correlate browser requests, native gRPC calls and application logs, configure
 an OpenTelemetry tracer provider, wrap the gateway in HTTP instrumentation and
@@ -189,22 +263,20 @@ shows the complete setup with `obs` and `obs/telemetry`.
 The generated `Register<Service>Trans` is a thin call to `Gateway.Register`, so you can also write it yourself, for example without Buf or for a service you do not own:
 
 ```go
-client := jobsv1.NewJobServiceClient(gw.Conn())
-err := gw.Register(trans.Service{
-	Name:    "jobs.v1.JobService",
-	Install: func(s grpc.ServiceRegistrar) { jobsv1.RegisterJobServiceServer(s, impl) },
-	Bindings: []trans.Binding{
-		trans.Unary("GET /v1/jobs/{id}", client.GetJob),
-		trans.Unary("POST /v1/jobs", client.CreateJob, trans.Body("*")),
-		trans.ServerStream("GET /v1/jobs/{id}/log", client.TailLog),
-		trans.ClientStream("POST /v1/jobs/{id}/files", client.UploadFile, trans.Body("*")),
-		trans.SSE("GET /v1/jobs:watch", client.WatchJobs, (*jobsv1.JobEvent).GetCursor, trans.Resume("after")),
-		trans.WebSocket("GET /v1/chat", client.Chat),
+client := ordersv1.NewOrderServiceClient(gw.Conn())
+err := gw.Register(rest.Service{
+	Name:    "orders.v1.OrderService",
+	Install: func(s grpc.ServiceRegistrar) { ordersv1.RegisterOrderServiceServer(s, impl) },
+	Bindings: []rest.Binding{
+		rest.Unary("GET /v1/orders/{id}", client.GetOrder),
+		rest.ServerStream("GET /v1/orders", client.ListOrders),
+		rest.SSE("GET /v1/orders:events", client.ListOrders, (*ordersv1.Order).GetId, rest.Resume("after")),
+		rest.WebSocket("GET /v1/orders:session", client.OrderSession),
 	},
 })
 ```
 
-Every binding takes the HTTP method and path template like `http.ServeMux`; `SSE` and `WebSocket` accept only `GET`. `trans.Body` and `trans.ResponseBody` correspond to `body` and `response_body` in `google.api.http`. `SSE` takes an optional event ID getter (or `nil`) and the `trans.Resume` option for `resume_field`.
+Every binding takes the HTTP method and path template like `http.ServeMux`; `SSE` and `WebSocket` accept only `GET`. `rest.Body` and `rest.ResponseBody` correspond to `body` and `response_body` in `google.api.http`. `SSE` takes an optional event ID getter (or `nil`) and the `rest.Resume` option for `resume_field`.
 
 ### Response conventions
 
@@ -214,9 +286,9 @@ Define collection fields and pagination on the response message. An endpoint
 that returns a single resource can expose the resource directly. Keep
 application-wide JSON wrappers at the HTTP boundary of products that use them.
 
-Use a canonical gRPC status for failures. A handler can return
+Use a canonical transport status for failures. A handler can return
 `status.Error` for a client-safe error, or an `errs` error with
-`trans.Status(codes.NotFound)` for the canonical code and `errs.Public` for
+`trans.Status(trans.NotFound)` for the canonical code and `errs.Public` for
 its public message. trans does not read `errs.Code`, which stays your
 application's own business code. Keep diagnostic attributes
 and unsafe error text in server logs. Use a machine-readable code for client
@@ -250,13 +322,13 @@ What a browser sees depends on the error the service returns:
 
 | The service returns | The browser receives |
 | --- | --- |
-| `status.Error(codes.NotFound, "job 42 not found")` | 404 with that message |
+| `status.Error(codes.NotFound, "order 42 not found")` | 404 with that message |
 | A [`luminyra/errs`](https://github.com/luminyra/errs) error with `trans.Status` and `errs.Public` | The matching status with the public message |
 | An ordinary internal error, such as `errors.New("database offline")` | 500 with a generic message. Log the cause in your service or interceptor if you need it for diagnosis. |
 
-`trans.PublicError` applies these rules in `Endpoint` and in-process calls. When `Options.Conn` reaches a server that is not a trans `Endpoint`, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
+`rpc.Public` applies these rules in `Endpoint` and in-process calls. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
 
-By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"job 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
+By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
 
 ```go
 type apiError struct {
@@ -265,8 +337,8 @@ type apiError struct {
 	TraceID string `json:"trace_id,omitempty"`
 }
 
-opts.ErrorBody = func(r *http.Request, e *trans.Error) any {
-	body := apiError{Code: e.Code, Message: e.Message}
+opts.ErrorBody = func(r *http.Request, e *trans.Problem) any {
+	body := apiError{Code: e.Code.String(), Message: e.Message}
 	if sc := trace.SpanContextFromContext(r.Context()); sc.IsValid() {
 		body.TraceID = sc.TraceID().String()
 	}
@@ -276,9 +348,9 @@ opts.ErrorBody = func(r *http.Request, e *trans.Error) any {
 
 The example imports `go.opentelemetry.io/otel/trace` and includes the ID only
 when HTTP instrumentation has provided a valid span context.
-`e.Code` is the gRPC code name, such as `NOT_FOUND`, and `e.Message` the public message; `e.GRPCStatus()` gives the details. `e.Status` starts with the mapped HTTP status and can be overridden for an existing client contract. Return `nil` to keep problem details.
+`e.Code` is a canonical `trans.Code` with a string name such as `NOT_FOUND`. `e.Message` is the public message, and `e.Details` contains ProtoJSON details. `e.Status` starts with the mapped HTTP status and can be overridden for an existing client contract. Return `nil` to keep problem details.
 
-Handlers and middleware around the gateway, such as authentication, can answer in the same format with `gw.WriteError(w, r, err)`.
+Handlers and middleware around the gateway, such as authentication, can answer in the same format with `gw.WriteError(w, r, err)`. An application that renders a filtered gRPC error itself can call `rpc.HTTPProblem` to obtain the mapped fields and handle detail encoding errors explicitly.
 
 ### Share a business error reason
 
@@ -287,20 +359,20 @@ Use `trans.Reason(domain, name)` as an attribute on an `errs.New` or
 their own attributes:
 
 ```go
-var reasonEntryNotFound = trans.Reason("journal.example.com", "ENTRY_NOT_FOUND")
+var reasonOrderNotFound = trans.Reason("orders.example.com", "ORDER_NOT_FOUND")
 
 func lookup(id string) error {
 	return errs.New("lookup returned no rows",
-		trans.Status(codes.NotFound),
-		errs.Public.Attr("entry not found"),
-		reasonEntryNotFound,
+		trans.Status(trans.NotFound),
+		errs.Public.Attr("order not found"),
+		reasonOrderNotFound,
 	)
 }
 ```
 
 The native RPC returns `NOT_FOUND` with a `google.rpc.ErrorInfo` containing
 that domain and reason. The gateway returns HTTP 404 and sets the Problem
-Details `type` to `https://journal.example.com/problems/entry-not-found`.
+Details `type` to `https://orders.example.com/problems/order-not-found`.
 The URI comes from the domain and the lowercase, hyphenated reason. Keep
 both identifiers stable when changing the display message. The gateway
 also exposes public gRPC details in the HTTP `details` array.
@@ -316,7 +388,7 @@ package-level variables and a typo fails at startup. An existing public gRPC
 
 HTTP and SSE bindings share one set of rules. Each path segment matches a proto field name first, then its JSON name, so `options.java_package` and `options.javaPackage` are the same field.
 
-- Path values win over query values: `/v1/jobs/42?id=99` sends `id=42`.
+- Path values win over query values: `/v1/orders/42?id=99` sends `id=42`.
 - The query may set nested scalars, repeated scalars (`?tags=a&tags=b`) and map entries (`labels[env]=prod`). Unknown parameters are ignored.
 - HTTP 400 is returned for an invalid value, a non-repeated field or map key set twice, the same field set by both names, a message set together with its own fields, or two members of one oneof.
 - `body: "*"` fills the request from the body and path; `body: "field"` decodes only that field and lets the query fill the rest. `response_body` selects a nested response field.
@@ -329,9 +401,16 @@ A client-streaming RPC reads its request body as newline-delimited JSON (`applic
 
 Each write of a streaming response must finish within 10 seconds, and `http.Server.WriteTimeout` does not end the stream.
 
+With the [full order service](https://github.com/luminyra/srv/tree/main/examples/service) running locally, create two pending orders in one upload.
+
 ```sh
-printf '{"line":"a"}\n{"line":"b"}\n' | curl -H 'Content-Type: application/x-ndjson' --data-binary @- localhost:8080/v1/jobs/42/files
+printf '%s\n' '{"sku":"SKU-TEA","customer":"alice","quantity":2}' \
+  '{"sku":"SKU-MUG","customer":"bob","quantity":1}' |
+  curl -fsS -H 'Content-Type: application/x-ndjson' --data-binary @- \
+    http://127.0.0.1:8080/v1/orders:batchCreate
 ```
+
+The response is `{"count":2}`.
 
 ### Send and receive raw bodies
 
@@ -341,16 +420,22 @@ Streams work the same way: a client-streaming RPC receives an upload in 64 KiB `
 
 Raw uploads may use any media type except the three that HTML forms send cross-site without a preflight (`application/x-www-form-urlencoded`, `multipart/form-data` and `text/plain`), and must not omit `Content-Type`.
 
+The full order service accepts up to 1 MiB per shipment label at
+`POST /v1/shipments:uploadLabel`. It retains the latest file in memory and
+returns its media type and byte count in `contentType` and `sizeBytes`. `GET /v1/orders:export` streams
+CSV with the header `id,customer,sku,quantity,status`.
+
 ### Send binary Protobuf over WebSocket
 
-A WebSocket client that offers the `protobuf` subprotocol (`trans.ProtobufSubprotocol`) exchanges each message as one binary frame in the Protobuf wire format, which is smaller and faster to parse than ProtoJSON. Other clients keep ProtoJSON text frames. In both modes an empty text frame half-closes the request stream, and a frame of the other kind closes the session with 1003.
+A WebSocket client that offers the `protobuf` subprotocol (`rest.ProtobufSubprotocol`) exchanges each message as one binary frame in the Protobuf wire format, which is smaller and faster to parse than ProtoJSON. Other clients keep ProtoJSON text frames. In both modes an empty text frame half-closes the request stream, and a frame of the other kind closes the session with 1003.
 
 ```js
-const socket = new WebSocket("wss://example.com/v1/chat", ["protobuf"]);
+// Order and CreateOrderRequest are generated Protobuf codecs.
+const socket = new WebSocket("ws://127.0.0.1:8080/v1/orders:session", ["protobuf"]);
 socket.binaryType = "arraybuffer";
-socket.onmessage = (e) => console.log(ChatMessage.decode(new Uint8Array(e.data)));
+socket.onmessage = (e) => console.log(Order.decode(new Uint8Array(e.data)));
 socket.onopen = () => {
-  socket.send(ChatMessage.encode({ text: "hi" }).finish());
+  socket.send(CreateOrderRequest.encode({ sku: "SKU-TEA", customer: "alice", quantity: 2 }).finish());
   socket.send(""); // Half-close.
 };
 ```
@@ -365,11 +450,11 @@ With `id_field`, each SSE event carries that response field as its ID. With `res
 continue the RPC from the span that HTTP instrumentation started, rather than
 from the incoming `traceparent`, set `Options.Propagate` and inject with the
 propagator your HTTP instrumentation uses. trans itself does not depend on
-OpenTelemetry; `trans.MetadataCarrier` has the methods of its
+OpenTelemetry; `rpc.MetadataCarrier` has the methods of its
 `propagation.TextMapCarrier`. With `obs/telemetry`:
 
 ```go
-opts.Propagate = func(ctx context.Context, md trans.MetadataCarrier) {
+opts.Propagate = func(ctx context.Context, md rpc.MetadataCarrier) {
 	ins.Propagator().Inject(ctx, md)
 }
 ```
@@ -389,6 +474,35 @@ suffixes and connection-level headers such as `Cookie` and `Host`.
 ### Shut down
 
 Mark the service not ready, then call `gw.Shutdown(ctx)`: new requests get 503 with `Connection: close`, the SSE and WebSocket servers drain, HTTP server streams end with `UNAVAILABLE`, and other requests in progress finish. Then stop the HTTP server, the endpoint and shared connections. `Gateway`, `Endpoint`, `sse.Server` and `ws.Server` all implement `Shutdown(context.Context) error`.
+
+## Call another service
+
+Keep one connection per downstream service. A `disc:///` target watches the full Protobuf service name and follows changes to its instances. Standard targets such as `dns:///inventory:9090` also work. The default balancer is round-robin. Set TLS to use transport security.
+
+```go
+unary, stream := mw.ClientChain(mw.PropagateOutgoing(), mw.Timeout(5*time.Second),
+    mw.Retry(resil.Retry{}), mw.Breaker(resil.BreakerConfig{}))
+conn, err := rpc.Dial("disc:///inventory.v1.InventoryService", rpc.ClientOptions{
+    Discoverer: directory, UnaryInterceptors: unary, StreamInterceptors: stream,
+})
+if err != nil {
+    return err
+}
+app.Add(srv.Cleanup("inventory-client", func(context.Context) error { return conn.Close() }))
+```
+
+## Middleware
+
+`github.com/luminyra/trans/rpc/mw` supplies interceptor pairs. Apply them to the endpoint so browser and native requests share the chain.
+
+```go
+unary, stream := mw.ServerChain(mw.Recover(logger), mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}),
+    mw.Limit(limiter), mw.Bulkhead(bulkhead), mw.Authenticate(verifier.Authenticate))
+endpoint := rpc.NewEndpoint(":9090", rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream})
+gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID", "X-Tenant"}})
+```
+
+Use `mw.Skip` to exempt named methods from an interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status. Hedging is limited to read-only unary methods. The outer client timeout covers all attempts.
 
 ## Without Protobuf
 
@@ -421,9 +535,9 @@ mux.HandleFunc("GET /v1/orders/{id}/events", func(w http.ResponseWriter, r *http
 
 ```go
 sessions := &ws.Server{}
-mux.HandleFunc("GET /v1/chat", func(w http.ResponseWriter, r *http.Request) {
+mux.HandleFunc("GET /v1/orders:status", func(w http.ResponseWriter, r *http.Request) {
 	sessions.Serve(w, r, func(ctx context.Context) (ws.Stream, error) {
-		return chat.Join(ctx) // Send([]byte) error, Recv() ([]byte, error), CloseSend() error
+		return orders.StatusStream(ctx) // Send([]byte) error, Recv() ([]byte, error), CloseSend() error
 	}, nil)
 })
 ```
@@ -437,14 +551,14 @@ correlate logs with traces on these routes, wrap the router with
 ## How it works
 
 <p align="center">
-  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=2" alt="HTTP/JSON, SSE and WebSocket requests reach JobService through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
+  <a href="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=3"><img src="https://images.luminyra.dev/luminyra/github/trans/demo-v2.webp?v=3" alt="HTTP/JSON, SSE and WebSocket requests reach one service through the in-process gateway. Native gRPC clients reach the same implementation through grpc.Server." width="760"></a>
 </p>
 
-- **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"job 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
+- **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
 - **Media types.** A request with a JSON body must send `Content-Type: application/json` or another `+json` type, and a client stream may also send `application/x-ndjson` or `application/jsonl`; anything else, including no `Content-Type`, gets HTTP 415. Raw `HttpBody` uploads reject the form media types instead.
 - **Cross-origin requests.** Before routing, the gateway runs `http.CrossOriginProtection` and answers 403 to a cross-origin browser request with an unsafe method, so forms and `no-cors` requests from other sites do not reach the RPC, even one without a body. Set `Options.CrossOrigin` to trust other origins, or `Options.AllowCrossOrigin` when every request carries a bearer token instead of cookies.
 - **Panics.** `NewEndpoint`, `Options.ServerOptions` and in-process calls recover a panicking handler, fail only that RPC with `INTERNAL`, and log the panic and stack with `slog.Default()`.
-- **JSON.** HTTP, SSE and WebSocket use the same ProtoJSON options: responses include fields with default values, requests ignore unknown fields.
+- **JSON.** HTTP, SSE and WebSocket use the same ProtoJSON options: responses include fields with default values and requests ignore unknown fields.
 - **SSE.** A stream waits up to 250 ms (`sse.Server.InitialResponseDelay`) for the first event or an error before committing the response, and sends a `:` heartbeat after 15 s of silence (`HeartbeatInterval`). Errors after the stream starts end it.
 - **WebSocket.** The server pings every 30 s (`ws.Server.PingInterval`) so proxies keep idle sessions open, and closes with 1001 a session that sends neither a message nor a pong for twice that time (`ReadTimeout`). When the inbound queue is full, reading pauses for up to 250 ms (`ws.Server.QueueWait`) before closing with 1013. A `Stream` that implements `ws.BinaryStream` (a `Binary() bool` method returning true) exchanges binary messages, and a `Send` error that implements `ws.CloseCoder` with code 1007 closes the session with 1007. An empty text message half-closes the upstream with `CloseSend`; the connection closes with 1000 once the RPC returns.
 - **Your responsibilities.** The application owns listeners, authentication and authorization. Unary calls pass through unary interceptors, streams through stream interceptors. Browsers' `EventSource` and `WebSocket` cannot set headers, so authenticate them with cookies or similar at the HTTP entry.
@@ -467,27 +581,21 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 ## API at a glance
 
-| Task | API |
+| Module | API |
 | --- | --- |
-| Register services | `Endpoint.Gateway`, `NewGateway`, `Gateway.Register`, `Service`, `Options` |
-| Declare bindings | `Unary`, `ServerStream`, `ClientStream`, `Body`, `ResponseBody`, `SSE`, `Resume`, `WebSocket`, `ProtobufSubprotocol`, `Binding` |
-| Streaming servers | `SSEServer`, `WebSocketServer`, `sse.Server`, `ws.Server` |
-| Serve native gRPC | `NewEndpoint`, `Endpoint.Start`, `Endpoint.Wait`, `Endpoint.Addr`, `Endpoint.SetReady`, `Endpoint.Server`, `Options.ServerOptions` |
-| Call a remote server | `Options.Conn`, `NewGateway(nil, opts)` |
-| Errors | `Status`, `Reason`, `Options.ErrorBody`, `Error`, `Gateway.WriteError`, `PublicError`, `ws.ErrInvalidMessage` |
-| Headers and tracing | `Options.ForwardHeaders`, `Options.Propagate`, `MetadataCarrier` |
-| Browser security | `Options.CrossOrigin`, `Options.AllowCrossOrigin`, `Options.MaxRequestBytes` |
-| WebSocket streams | `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
-| Shut down | `Gateway.Shutdown`, `Endpoint.Shutdown`, `Endpoint.Close`, `sse.Server.Shutdown`, `ws.Server.Shutdown` |
+| trans | `Code`, `Status`, `Reason`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover` |
+| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier` |
+| rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service` and the binding constructors |
+| sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
 
-Run `go doc -all .` in the checkout for the full gateway API, `go doc -all` in `sse` or `ws` for the streaming servers, and `make examples` for the executable examples.
+Run `go doc -all .` from each module to view its API. Run `make examples` to execute the examples.
 
 ## Versioning
 
-trans follows [semantic versioning](https://semver.org). The four modules are versioned independently: the root module is tagged `vX.Y.Z`, the others `sse/vX.Y.Z`, `ws/vX.Y.Z` and `proto/vX.Y.Z`. Until v1.0.0, a minor release may change the API; every change is listed in the [changelog](CHANGELOG.md). It supports the two most recent Go releases, starting with Go 1.27.
+trans follows [semantic versioning](https://semver.org). The root module is tagged `vX.Y.Z`. The independently versioned submodules use `rpc/vX.Y.Z`, `rest/vX.Y.Z`, `sse/vX.Y.Z`, `ws/vX.Y.Z` and `proto/vX.Y.Z`. Until v1.0.0, a minor release may change the API; every change is listed in the [changelog](CHANGELOG.md). It supports the two most recent Go releases, starting with Go 1.27.
 
 ## Contributing
 
-Questions, bug reports and pull requests are welcome. See the [contributing guide](https://github.com/luminyra/.github/blob/main/CONTRIBUTING.md), and report security issues as described in the [security policy](https://github.com/luminyra/.github/blob/main/SECURITY.md). `make check` runs the same checks as CI and needs the [Buf CLI](https://buf.build/docs/cli/installation/).
+Questions, bug reports and pull requests are welcome. See the [contributing guide](https://github.com/luminyra/.github/blob/main/CONTRIBUTING.md), and report security issues as described in the [security policy](https://github.com/luminyra/.github/blob/main/SECURITY.md). `make check` runs the same checks as CI and needs the [Buf CLI](https://buf.build/docs/cli/installation/). For unpublished dependencies, run `make check GOWORK=/absolute/path/to/go.work`. This mode uses Python 3 to check module metadata against the workspace replacements.
 
 trans was inspired by [grpc-gateway](https://github.com/grpc-ecosystem/grpc-gateway). It is released under the [MIT License](LICENSE).

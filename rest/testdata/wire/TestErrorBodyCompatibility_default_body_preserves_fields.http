@@ -1,0 +1,5 @@
+422
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Unprocessable Entity","status":422,"detail":"order is no longer available","code":"FAILED_PRECONDITION","details":[{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"order-42"}]}

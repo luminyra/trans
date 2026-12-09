@@ -1,12 +1,7 @@
 # Development tasks. Run `make` or `make help` to list them.
 #
-# The library modules are the root module, sse, ws and proto. The
-# observability example has its own module for the tracing SDK; its go.mod
-# replaces trans with this checkout, so it builds from a clone as is.
-# Targets run in each of them with GOWORK=off. The root module's tests use
-# sse, and proto depends on the root module, at their released versions, so
-# targets in those modules use a temporary go.mod that replaces them with
-# this checkout.
+# Targets run against the selected workspace, or use temporary module files
+# to resolve sibling modules from this checkout in standalone mode.
 
 GO    ?= go
 BUF   ?= buf
@@ -14,8 +9,10 @@ BENCH ?= .
 COUNT ?= 6
 COVER_MIN ?= 95
 
-MODULES := . sse ws proto
-export GOWORK := off
+MODULES := . rpc rest sse ws proto
+EXAMPLE_MODULES := examples/health examples/observability
+GOWORK ?= off
+export GOWORK
 comma := ,
 
 # in_modules runs $(1) in every module, or in the modules listed in $(2),
@@ -27,12 +24,13 @@ define in_modules
 	for module in $(or $(2),$(MODULES)); do ( \
 		cd "$$module"; pkgs=./...; local=; \
 		case "$$module" in \
-			.) local=sse ;; \
-			proto) pkgs="./cmd/... ./internal/..."; local=". sse" ;; \
+			rpc) local="." ;; \
+			rest) local=". rpc sse" ;; \
+			proto) pkgs="./cmd/... ./internal/..."; local=". rpc rest sse" ;; \
 		esac; \
-		if [ -n "$$local" ]; then \
+		if [ "$$GOWORK" = off ] && [ -n "$$local" ]; then \
 			modfile="$$tmp/$$(basename "$$(pwd)").mod"; \
-			cp go.mod "$$modfile"; cp go.sum "$${modfile%.mod}.sum"; \
+			cp go.mod "$$modfile"; if [ -f go.sum ]; then cp go.sum "$${modfile%.mod}.sum"; fi; \
 			for dir in $$local; do \
 				path=github.com/luminyra/trans; [ "$$dir" = . ] || path="$$path/$$dir"; \
 				$(GO) mod edit -modfile="$$modfile" "-replace=$$path=$$root/$$dir"; \
@@ -44,7 +42,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy vet fix test race cover bench examples observability proto check clean
+.PHONY: help fmt fmt-check tidy vet fix test race cover bench examples example-check observability proto autobahn check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -55,8 +53,10 @@ fmt: ## Format all Go files
 fmt-check: ## Fail if a Go file is not formatted
 	@files="$$(gofmt -l .)"; if [ -n "$$files" ]; then echo "not formatted (run make fmt):"; echo "$$files"; exit 1; fi
 
-tidy: ## Check each module's published dependencies without local replacements
-	@set -eu; for module in $(MODULES) examples/observability; do (cd "$$module" && $(GO) mod tidy -diff); done
+tidy: ## Check each module against published versions or the selected workspace
+	@set -eu; root=$$(pwd); for module in $(MODULES) $(EXAMPLE_MODULES); do (cd "$$module"; \
+		if [ "$$GOWORK" = off ]; then $(GO) mod tidy -diff; \
+		else python3 "$$root/scripts/check-tidy.py" "$(GO)"; fi); done
 
 vet: ## Run go vet
 	$(call in_modules,$(GO) vet $$pkgs;)
@@ -74,17 +74,19 @@ race: ## Run the tests with the race detector, in random order
 cover: ## Fail if a module's statement coverage is below COVER_MIN
 	$(call in_modules, \
 		cover=$$($(GO) list $$pkgs | grep -v /examples/ | paste -sd$(comma) -); \
-		$(GO) test -race -count=1 -shuffle=on -coverpkg="$$cover" -coverprofile="$$tmp/coverage.out" $$pkgs >/dev/null; \
+		$(GO) test -race -count=1 -shuffle=on -coverpkg="$$cover" -coverprofile="$$tmp/coverage.out" $$pkgs > "$$tmp/coverage.log" || { cat "$$tmp/coverage.log"; exit 1; }; \
 		total=$$($(GO) tool cover -func="$$tmp/coverage.out" | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }'); \
 		echo "coverage: $$total% (minimum $(COVER_MIN)%)"; \
 		awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }' || { echo "coverage is below $(COVER_MIN)%"; exit 1; };)
 
 bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
-	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... > "$$root/bench.txt" && cat "$$root/bench.txt";,.)
+	@: > bench.txt
+	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... >> "$$root/bench.txt";,rpc rest)
+	@cat bench.txt
 
 examples: ## Run the public examples and the programs under examples/
-	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';)
-	$(call in_modules,$(GO) run ./examples/health;,.)
+	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';,$(MODULES) $(EXAMPLE_MODULES))
+	$(call in_modules,$(GO) run .;,examples/health)
 
 proto: ## Lint the annotations and check the committed descriptor
 	cd proto && $(BUF) lint && $(BUF) format --diff --exit-code
@@ -92,10 +94,18 @@ proto: ## Lint the annotations and check the committed descriptor
 	(cd proto && $(BUF) generate -o "$$out"); \
 	cmp proto/trans/v1/binding.pb.go "$$out/trans/v1/binding.pb.go"
 
-observability: ## Verify the HTTP-to-gRPC trace and log example
-	$(call in_modules,$(GO) vet $$pkgs && $(GO) test -race -count=1 $$pkgs;,examples/observability)
+example-check: ## Verify the runnable examples and enforce coverage
+	$(call in_modules,$(GO) vet $$pkgs && \
+		$(GO) test -race -count=1 -shuffle=on -coverpkg=./... -coverprofile="$$tmp/example.out" $$pkgs && \
+		$(GO) tool cover -func="$$tmp/example.out" | awk -v min="$(COVER_MIN)" '/^total:/ { print "coverage: " $$NF; exit !($$NF+0 >= min) }';,$(EXAMPLE_MODULES))
 
-check: fmt-check tidy vet cover proto observability ## Run the same checks as CI
+observability: ## Verify the HTTP-to-gRPC trace and log example
+	$(MAKE) example-check EXAMPLE_MODULES=examples/observability
+
+autobahn: ## Run the Autobahn WebSocket conformance suite against ws in Docker
+	cd ws && $(GO) vet -tags autobahn . && $(GO) test -tags autobahn -run '^TestAutobahn' -count=1 -timeout 40m -v .
+
+check: fmt-check tidy vet cover proto example-check ## Run the same checks as CI
 
 clean: ## Remove files created by bench
 	rm -f coverage.out bench.txt

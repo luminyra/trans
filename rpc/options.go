@@ -1,0 +1,69 @@
+package rpc
+
+import (
+	"context"
+	"slices"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/stats"
+)
+
+// Options are the server behaviors shared by native and in-process calls.
+type Options struct {
+	UnaryInterceptors  []grpc.UnaryServerInterceptor
+	StreamInterceptors []grpc.StreamServerInterceptor
+	StatsHandlers      []stats.Handler
+}
+
+// ServerOptions returns the options that give a gRPC server the behavior of
+// in-process calls: errors filtered with [Public], a panicking handler
+// recovered by failing only its RPC with codes.Internal (the panic and stack
+// are logged with slog.Default), then the interceptors and stats handlers in
+// o. [NewEndpoint] applies them; use ServerOptions with a server created
+// another way, such as grpc.NewServer, so native and in-process calls agree.
+func (o Options) ServerOptions() []grpc.ServerOption {
+	opts := []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(o.unaryInterceptors()...),
+		grpc.ChainStreamInterceptor(o.streamInterceptors()...),
+	}
+	for _, h := range o.StatsHandlers {
+		opts = append(opts, grpc.StatsHandler(h))
+	}
+	return opts
+}
+
+// Interceptors returns the two server interceptor chains for callers that
+// dispatch handlers without a grpc.Server.
+func (o Options) Interceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
+	return chainUnary(o.unaryInterceptors()), chainStream(o.streamInterceptors())
+}
+
+func (o Options) unaryInterceptors() []grpc.UnaryServerInterceptor {
+	return append([]grpc.UnaryServerInterceptor{publicUnary, recoverUnary}, o.UnaryInterceptors...)
+}
+
+func (o Options) streamInterceptors() []grpc.StreamServerInterceptor {
+	return append([]grpc.StreamServerInterceptor{publicStream, recoverStream}, o.StreamInterceptors...)
+}
+
+func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		next := handler
+		for _, interceptor := range slices.Backward(interceptors) {
+			inner := next
+			next = func(ctx context.Context, req any) (any, error) { return interceptor(ctx, req, info, inner) }
+		}
+		return next(ctx, req)
+	}
+}
+
+func chainStream(interceptors []grpc.StreamServerInterceptor) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		next := handler
+		for _, interceptor := range slices.Backward(interceptors) {
+			inner := next
+			next = func(srv any, ss grpc.ServerStream) error { return interceptor(srv, ss, info, inner) }
+		}
+		return next(srv, ss)
+	}
+}

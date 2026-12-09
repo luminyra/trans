@@ -8,7 +8,7 @@ import (
 
 	"github.com/luminyra/trans/proto/internal/fieldpath"
 	transv1 "github.com/luminyra/trans/proto/trans/v1"
-	"github.com/luminyra/trans/route"
+	"github.com/luminyra/trans/rest/route"
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/protobuf/compiler/protogen"
 	"google.golang.org/protobuf/proto"

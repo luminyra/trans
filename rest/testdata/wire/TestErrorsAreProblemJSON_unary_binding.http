@@ -1,0 +1,5 @@
+400
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Bad Request","status":400,"detail":"invalid JSON request body","code":"INVALID_ARGUMENT"}

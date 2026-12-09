@@ -1,0 +1,5 @@
+415
+Content-Type: application/problem+json
+X-Content-Type-Options: nosniff
+
+{"title":"Unsupported Media Type","status":415,"detail":"Unsupported Media Type","code":"INVALID_ARGUMENT"}

@@ -3,8 +3,69 @@
 All notable changes to this project are documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-The root module, `sse`, `ws` and `proto` are versioned independently; each entry
+The root module, `rpc`, `rest`, `sse`, `ws` and `proto` are versioned independently; each entry
 names the module it affects when that is not the root module.
+
+## [Unreleased]
+
+Pending WebSocket module version `ws/v0.2.0`.
+
+### Changed
+
+- `ws`: implements RFC 6455 with the standard library and no longer requires gorilla/websocket or golang.org/x/net. `Server` keeps its API and behavior, with two exceptions. A client's close code other than 1000 or 1001 is now echoed instead of answered with 1011. The 101 response also clears deadlines that the `http.Server` left on the hijacked connection. Protocol violations still close with 1002.
+
+### Added
+
+- `ws`: `Dialer`, `Conn`, `MessageType`, `CloseError` and the close code constants form a minimal client for tests and Go programs. Client mask keys come from `crypto/rand`.
+- `make autobahn` runs the Autobahn conformance suite against the `ws` server and client in Docker.
+
+## [v0.2.0] (planned)
+
+### Changed
+
+- Use coll internally for resolver endpoints, route fields and forwarding keys.
+- Breaking split into plain HTTP and shared errors in `trans`, native gRPC in `trans/rpc`, and transcoding in `trans/rest`. The root module uses the standard library and errs.
+
+### Added
+
+- `Code` and `Problem` for canonical status and public error responses.
+- `HandlerFunc`, `ReadJSON`, `WriteJSON`, `WriteError`, `Chain` and `Recover` for plain HTTP services.
+
+### Migration
+
+| Previous API | New API |
+| --- | --- |
+| `trans.Status(codes.NotFound)` | `trans.Status(trans.NotFound)` |
+| `trans.Reason` | `trans.Reason` |
+| `trans.PublicError` | `rpc.Public` for the gRPC status or `trans.Public` for the HTTP problem |
+| `trans.Error` | `*trans.Problem`. Use `Code.String()` for the code name and `Details` for ProtoJSON details. |
+| `trans.Options` interceptor and stats fields | `rpc.Options` |
+| Other `trans.Options` fields | `rest.Options` |
+| `trans.Options.ServerOptions()` | `rpc.Options.ServerOptions()` |
+| `trans.NewEndpoint`, `trans.Endpoint` | `rpc.NewEndpoint`, `rpc.Endpoint` |
+| `endpoint.Gateway()` | `rest.Mount(endpoint, opts)` |
+| `trans.NewGateway` | `rest.New` |
+| `trans.Dial`, `trans.ClientOptions` | `rpc.Dial`, `rpc.ClientOptions` |
+| `trans.MetadataCarrier` | `rpc.MetadataCarrier` |
+| `github.com/luminyra/trans/mw` | `github.com/luminyra/trans/rpc/mw` |
+| `github.com/luminyra/trans/route` | `github.com/luminyra/trans/rest/route` |
+| `Gateway`, `Service`, `Binding`, `Message`, `Unary`, `ServerStream`, `ClientStream`, `SSE`, `WebSocket`, `HTTPOption`, `Body`, `Resume`, `ResponseBody`, `ProtobufSubprotocol`, `SSEServer`, `WebSocketServer`, `WebSocketStream`, `Emitter` | Move from `trans` to `rest`. |
+| Generated registration | Regenerate with the new generator for `*rest.Gateway`. The `Register<Service>Trans` name and `_trans.pb.go` suffix stay the same. |
+
+## [rpc/v0.1.0] (planned)
+
+- Native endpoints, health, discovery, TLS, load balancing, error filtering, stats handlers and interceptor chains.
+- `HTTPProblem` returns a mapped HTTP problem and any gRPC detail encoding error to callers that render their own response.
+- `rpc/mw` provides server and client middleware, including metadata propagation, authentication, time limits, load shedding and contract-aware retries.
+
+## [rest/v0.1.0] (planned)
+
+- Mount one gateway per RPC endpoint or configure a connection to a separate backend. `Register` rejects services already installed on the endpoint, including through another gateway. Supports HTTP/JSON, raw bodies, HTTP streams, SSE and WebSockets.
+- Moved the path-template parser to `rest/route`.
+
+## [proto/v0.2.0] (planned)
+
+- Generated registrations use `rest.Gateway` and the generator validates routes with `rest/route`. Existing annotations, registration function names and file suffixes are preserved.
 
 ## [ws 0.1.1] - 2026-12-06
 
