@@ -88,11 +88,12 @@ examples: ## Run the public examples and the programs under examples/
 	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';,$(MODULES) $(EXAMPLE_MODULES))
 	$(call in_modules,$(GO) run .;,examples/health)
 
-proto: ## Lint the annotations and check the committed descriptor
+proto: ## Lint the annotations and check the committed descriptors
 	cd proto && $(BUF) lint && $(BUF) format --diff --exit-code
 	@set -eu; out=$$(mktemp -d); trap 'rm -r "$$out"' EXIT; \
 	(cd proto && $(BUF) generate -o "$$out"); \
-	cmp proto/trans/v1/binding.pb.go "$$out/trans/v1/binding.pb.go"
+	cmp proto/trans/v1/binding.pb.go "$$out/trans/v1/binding.pb.go"; \
+	cmp proto/trans/v1/access.pb.go "$$out/trans/v1/access.pb.go"
 
 example-check: ## Verify the runnable examples and enforce coverage
 	$(call in_modules,$(GO) vet $$pkgs && \

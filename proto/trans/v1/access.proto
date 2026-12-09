@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package trans.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/luminyra/trans/proto/trans/v1;transv1";
+
+// Access declares who may call an RPC method. Enforced by mw.Authenticate
+// and mw.Authorize in github.com/luminyra/trans/rpc/mw.
+message Access {
+  // Public methods need no credentials.
+  bool public = 1;
+  // Scopes lists scopes the caller's token must all grant. An empty Access
+  // admits any authenticated caller.
+  repeated string scopes = 2;
+}
+
+extend google.protobuf.MethodOptions {
+  Access access = 55283;
+}
