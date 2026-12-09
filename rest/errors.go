@@ -63,7 +63,7 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 			if err == nil {
 				return p.Status, "application/json", data, true
 			}
-			detailsErr = err
+			return renderInternalProblem()
 		}
 	}
 	if detailsErr == nil {
@@ -72,6 +72,10 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 			return p.Status, "application/problem+json", data, true
 		}
 	}
+	return renderInternalProblem()
+}
+
+func renderInternalProblem() (int, string, []byte, bool) {
 	fallback := internalProblem()
 	data, _ := fallback.MarshalJSON()
 	return fallback.Status, "application/problem+json", data, true

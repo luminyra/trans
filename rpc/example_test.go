@@ -5,9 +5,13 @@ import (
 	"time"
 
 	"github.com/luminyra/disc"
+	"github.com/luminyra/errs"
 	"github.com/luminyra/resil"
+	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/rpc/mw"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Share a connection to a downstream service and close it during shutdown.
@@ -24,4 +28,17 @@ func ExampleDial() {
 	defer conn.Close()
 	fmt.Println(conn.Target())
 	// Output: disc:///inventory.v1.InventoryService
+}
+
+// Convert a gRPC error explicitly before rendering a custom HTTP response.
+func ExampleHTTPProblem() {
+	err := status.Error(codes.NotFound, "order not found")
+	problem, detailsErr := rpc.HTTPProblem(err)
+	if detailsErr != nil {
+		problem = trans.Public(errs.New("detail encoding failed", trans.Status(trans.Internal)))
+	}
+	if problem != nil {
+		fmt.Println(problem.Status, problem.Message)
+	}
+	// Output: 404 order not found
 }

@@ -21,9 +21,6 @@ type grpcStatus interface {
 // Public returns the gRPC status error a client may see for err. It retains a
 // native status's message and details while removing private wrappers.
 func Public(err error) error {
-	if err == nil {
-		return nil
-	}
 	filtered := filter(err)
 	if filtered.status.Code() == codes.OK {
 		return nil
@@ -49,26 +46,22 @@ func filter(err error) publicStatus {
 		return publicStatus{}
 	}
 	if original, ok := errors.AsType[grpcStatus](err); ok {
+		var filtered publicStatus
 		switch original := original.(type) {
 		case localError:
 			return original.filtered()
 		case publicStatus:
-			if _, ok := errs.From(err); ok {
-				p := trans.Public(err)
-				original.status = withReason(original.status, p.Domain, p.Reason)
-			}
-			return original
+			filtered = original
+		default:
+			filtered.status = original.GRPCStatus()
 		}
-		if st := original.GRPCStatus(); st != nil {
-			if st.Code() == codes.OK {
-				return publicStatus{}
-			}
-			if _, ok := errs.From(err); ok {
+		if filtered.status != nil {
+			if _, ok := errs.From(err); ok && filtered.status.Code() != codes.OK {
 				if p := trans.Public(err); p != nil {
-					st = withReason(st, p.Domain, p.Reason)
+					filtered.status = withReason(filtered.status, p.Domain, p.Reason)
 				}
 			}
-			return publicStatus{status: st}
+			return filtered
 		}
 	}
 	p := trans.Public(err)

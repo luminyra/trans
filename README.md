@@ -238,7 +238,7 @@ endpoint.SetReady(false)
 return errors.Join(gw.Shutdown(shutdown), web.Shutdown(shutdown), endpoint.Shutdown(shutdown))
 ```
 
-`rest.Mount` shares the endpoint's `rpc.Options`: the endpoint installs its interceptors and stats handlers on the native server, and the gateway applies them to browser calls, which reach the implementation in-process. Call `rest.Mount` once and keep the gateway for serving and shutdown. `Register` rejects a service already installed on the endpoint, so a second gateway cannot install it twice. Register every service before the servers start. `Register` checks for duplicate services, missing streaming servers and conflicting routes, and installs nothing when a check fails, so services registered earlier keep working.
+`rest.Mount` shares the endpoint's `rpc.Options`: the endpoint installs its interceptors and stats handlers on the native server, and the gateway applies them to browser calls, which reach the implementation in-process. Call `rest.Mount` once per endpoint and keep the gateway for serving and shutdown. A second call for the same endpoint panics, even after the gateway shuts down. Register every service before the servers start. `Register` checks for duplicate services, missing streaming servers and conflicting routes, and installs nothing when a check fails, so services registered earlier keep working.
 
 Once registration succeeds, call `endpoint.SetReady(true)` when the application is ready (the endpoint starts `NOT_SERVING`), and `endpoint.Start(ctx)` opens the native gRPC listener; `endpoint.Addr()` reports its address. Serve the gateway on the HTTP port, and shut down in the order shown: the gateway drains browser streams before the HTTP server stops, then the endpoint stops gRPC. [luminyra/srv](https://github.com/luminyra/srv) runs this lifecycle for you. The [registration example](rest/example_test.go) demonstrates the browser path through manual bindings.
 
@@ -326,7 +326,7 @@ What a browser sees depends on the error the service returns:
 | A [`luminyra/errs`](https://github.com/luminyra/errs) error with `trans.Status` and `errs.Public` | The matching status with the public message |
 | An ordinary internal error, such as `errors.New("database offline")` | 500 with a generic message. Log the cause in your service or interceptor if you need it for diagnosis. |
 
-`rpc.Public` applies these rules in `Endpoint` and in-process calls. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
+`rpc.Public` filters native gRPC errors. The gateway calls `rpc.HTTPProblem` to convert an error for HTTP and handle any detail encoding failure. Call `rpc.HTTPProblem` directly when writing a custom HTTP adapter. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
 
 By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
 

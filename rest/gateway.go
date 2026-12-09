@@ -16,6 +16,7 @@ import (
 
 	"github.com/luminyra/coll"
 	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/internal/mount"
 	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -191,14 +192,16 @@ func New(server *grpc.Server, opts Options) *Gateway {
 	return g
 }
 
-// A mount claim lasts as long as the endpoint. Only the caller owns the
-// gateway, and it can collect independently of the claim.
-// Mount creates the gateway for an rpc endpoint: New(e.Server(), opts) with
-// opts.RPC replaced by e.Options(), so browser calls run the endpoint's
-// interceptors and stats handlers. Call it once per endpoint and keep the
-// gateway for serving and shutdown. Register rejects a service that is
-// already installed on the endpoint's server, including by another gateway.
+// Mount creates the gateway on e.Server() and uses e.Options() for in-process
+// calls. Call it once per endpoint before registering services. Keep the
+// gateway for serving and shutdown. Mount panics if e is nil or already mounted.
 func Mount(e *rpc.Endpoint, opts Options) *Gateway {
+	if e == nil {
+		panic("rest: cannot mount a nil endpoint")
+	}
+	if !mount.Claim(e) {
+		panic("rest: endpoint already mounted")
+	}
 	opts.RPC = e.Options()
 	return New(e.Server(), opts)
 }
