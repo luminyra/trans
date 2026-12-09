@@ -8,10 +8,14 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-### Planned for rest/v0.1.2
+## [rest 0.1.2] - 2026-12-10
 
-- Requires `rpc` v0.2.0.
-- Added coverage for validation details through unary and client-streaming HTTP bindings.
+Released as `rest/v0.1.2`.
+
+### Changed
+
+- Requires `rpc` v0.2.0, so gateway requests are validated and invalid ones return 400 with `google.rpc.BadRequest` details.
+- Added tests for validation details through unary and client-streaming HTTP bindings.
 
 ## [rpc 0.2.0] - 2026-12-10
 
