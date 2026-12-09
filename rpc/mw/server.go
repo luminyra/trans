@@ -80,7 +80,7 @@ func admit(do func(context.Context, func(context.Context) error) error) Server {
 
 // Authenticate verifies the Authorization metadata value and passes the
 // authenticated context to the handler. Authorization failures map to
-// PermissionDenied and all other authentication failures to Unauthenticated.
+// PermissionDenied for SEAL_FORBIDDEN and Unauthenticated for other errors.
 func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
 	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
 		var authorization string
@@ -91,11 +91,18 @@ func Authenticate(fn func(context.Context, string) (context.Context, error)) Ser
 		if err == nil {
 			return next(verified)
 		}
-		if code, _ := errs.Code.From(err); code == "AUTH_FORBIDDEN" {
-			return status.Error(codes.PermissionDenied, "permission denied")
-		}
-		return status.Error(codes.Unauthenticated, "unauthenticated")
+		return authenticationFailure(err)
 	})
+}
+
+// This is the code of seal.ErrForbidden. RPC does not import seal.
+const sealForbidden = "SEAL_FORBIDDEN"
+
+func authenticationFailure(err error) error {
+	if code, _ := errs.Code.From(err); code == sealForbidden {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	return status.Error(codes.Unauthenticated, "unauthenticated")
 }
 
 // Skip bypasses s for the listed full RPC method names.

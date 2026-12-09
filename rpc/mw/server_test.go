@@ -58,7 +58,7 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 				case "Bearer ok":
 					return context.WithValue(ctx, key{}, true), nil
 				case "no scope":
-					return ctx, fmt.Errorf("auth: %w", errs.New("private scope", errs.Code.Attr("AUTH_FORBIDDEN")))
+					return ctx, fmt.Errorf("auth: %w", errs.New("private scope", errs.Code.Attr("SEAL_FORBIDDEN")))
 				default:
 					return nil, errors.New("token diagnostics")
 				}
@@ -77,7 +77,7 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 					return nil
 				})
 				if status.Code(err) != tc.code || (err != nil && strings.Contains(err.Error(), "diagnostics")) {
-					t.Fatalf("auth %v: %v", tc.headers, err)
+					t.Fatalf("authentication status = %s, want %s", status.Code(err), tc.code)
 				}
 			}
 			if err := serverCall(mw.Skip(auth, "/health/check"), stream, t.Context(), "/health/check", func(context.Context) error { return original }); err != original {
@@ -176,7 +176,7 @@ func TestPropagation(t *testing.T) {
 					}
 					err := clientCall(mw.PropagateOutgoing(), s, out, method, nil, func(ctx context.Context, _ ...grpc.CallOption) error {
 						md, _ := metadata.FromOutgoingContext(ctx)
-						if !slices.Equal(md.Get("x-request-id"), ids) || len(md.Get("unselected")) != 0 || (existing && (!slices.Equal(md.Get("x-tenant"), []string{"one"}) || !slices.Equal(md.Get("extra"), []string{"keep"}) || !slices.Equal(md.Get("x-route"), []string{"a", "b"}))) {
+						if !slices.Equal(md.Get("x-request-id"), ids) || len(md.Get("unselected")) != 0 || len(md.Get("x-tenant")) != 0 || (existing && (!slices.Equal(md.Get("extra"), []string{"keep"}) || !slices.Equal(md.Get("x-route"), []string{"a", "b"}))) {
 							t.Fatalf("outgoing: %v", md)
 						}
 						return nil
@@ -196,6 +196,19 @@ func TestPropagation(t *testing.T) {
 				t.Fatal(md)
 			}
 			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-tenant", "one"))
+		err = serverCall(mw.Propagate("x-tenant"), stream, ctx, method, func(c context.Context) error {
+			return clientCall(mw.PropagateOutgoing(), stream, c, method, nil, func(ctx context.Context, _ ...grpc.CallOption) error {
+				md, _ := metadata.FromOutgoingContext(ctx)
+				if !slices.Equal(md.Get("x-tenant"), []string{"one"}) {
+					t.Fatal("explicit tenant header was not propagated")
+				}
+				return nil
+			})
 		})
 		if err != nil {
 			t.Fatal(err)
