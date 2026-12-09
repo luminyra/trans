@@ -8,9 +8,11 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-Planned version: `proto/v0.2.0`.
+## [proto 0.2.0] - 2026-12-09
 
-### proto/v0.2.0
+Released as `proto/v0.2.0`.
+
+### Changed
 
 - Generated registrations use `rest.Gateway` and the generator validates routes with `rest/route`. Existing annotations, registration function names and file suffixes are preserved.
 
