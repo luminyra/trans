@@ -3,7 +3,7 @@ module github.com/luminyra/trans/proto
 go 1.27
 
 require (
-	github.com/luminyra/trans/rest v0.1.2
+	github.com/luminyra/trans/rest v0.2.0
 	github.com/luminyra/trans/rpc v0.3.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.85.0
@@ -11,14 +11,14 @@ require (
 )
 
 require (
-	github.com/luminyra/coll v0.1.1 // indirect
-	github.com/luminyra/conc v0.1.0 // indirect
-	github.com/luminyra/disc v0.1.0 // indirect
-	github.com/luminyra/errs v0.1.0 // indirect
-	github.com/luminyra/fp v0.2.0 // indirect
-	github.com/luminyra/resil v0.3.1 // indirect
-	github.com/luminyra/trans v0.3.0 // indirect
-	github.com/luminyra/veto v0.1.0 // indirect
+	github.com/luminyra/coll v0.1.2 // indirect
+	github.com/luminyra/conc v0.2.0 // indirect
+	github.com/luminyra/disc v0.2.0 // indirect
+	github.com/luminyra/errs v0.2.0 // indirect
+	github.com/luminyra/fp v0.3.0 // indirect
+	github.com/luminyra/resil v0.4.0 // indirect
+	github.com/luminyra/trans v0.4.0 // indirect
+	github.com/luminyra/veto v0.2.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
