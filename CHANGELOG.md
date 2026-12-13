@@ -8,6 +8,8 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 
 - `Domain` declares an API's public errors in one line each: `Domain.Error(code, reason, message)` returns an errs error with the canonical code, the business reason and the public message.
@@ -19,7 +21,7 @@ names the module it affects when that is not the root module.
 - **Breaking:** a valid `Status` other than `OK` takes precedence over the code inferred from a wrapped veto validation error, `http.MaxBytesError`, an error with an `HTTPStatus()` method, or a context error. For example, `errs.Wrap(ctx.Err(), "query", trans.Status(trans.Unavailable))` is now 503, and `errs.Wrap(validationErr, "import row", trans.Status(trans.Internal))` is 500 without field details. `Status(InvalidArgument)` on a validation error keeps the field details. Errors without a `Status`, and errors with a `Problem()` method, are mapped as before. `rpc.Public` and `rpc.HTTPProblem` follow, since they use `Public`.
 - `Domain.Error` creates its error with `errs.Sentinel`, so a package-level declaration records no time or stack trace of the program's start-up; wrap it where it is returned.
 - `internal/mount` is deprecated and kept only for published `rpc` and `rest` releases that import it.
-- Requires an `errs` release with `Key.Outer` and `errs.Sentinel`.
+- Requires `errs` v0.2.0 for `Key.Outer` and `errs.Sentinel`.
 - `HandlerFunc` logs an error that becomes a 5xx response with `slog.Default` at level Error, with the response status. Previously only errors after the response had started were logged, so a 500 left no trace. Other errors are logged at level Debug.
 - `ReadJSON` reports a value of the wrong type, such as a string for a number field, as a validation error: 400 with a `google.rpc.BadRequest` field violation named after the value's place in the body, as in `items[1].qty must be a number`, without Go type names. Previously the message was "request body is not valid JSON". A failure to read the body now says "request body could not be read". Every returned error keeps the decoder's or reader's error in its chain; previously it was discarded.
 - **Breaking:** an error whose `Problem()` method returns nil now maps to Internal. Previously `Public` returned nil, so `WriteError` wrote nothing and the client got an empty 200, and `rpc.Public` reported success. A `Problem` with a status outside 100–999 uses its code's status, or Internal without a valid code, instead of making `WriteError` panic.
@@ -27,7 +29,9 @@ names the module it affects when that is not the root module.
 - **Behavior change:** `ReadJSON` returns an error from `Validate` unchanged only when it is a veto validation error, has a valid `Status` or has a `Problem()` method. Any other error becomes `InvalidArgument` with the public message "request is invalid" and wraps the original error. Previously it was returned unchanged, so a plain error such as `errors.New("name is required")` became a 500.
 - The response writer that `HandlerFunc` and `Recover` pass to handlers implements `http.Flusher` and `io.ReaderFrom`, so handlers that assert `http.Flusher` stream, and `io.Copy` and `http.ServeContent` keep the server's sendfile path.
 
-### Planned for rpc/v0.3.0
+## [rpc 0.3.0] - 2026-12-14
+
+### Changed
 
 - Added `mw.Bearer` for unary and streaming clients and `mw.Authorize` for method-level access declarations.
 - `mw.Authenticate` bypasses verification for declared public methods and gRPC health methods. It and `mw.Authorize` map an error whose `Forbidden() bool` method returns true, such as `seal.ErrForbidden`, to `PermissionDenied`.
@@ -52,7 +56,9 @@ names the module it affects when that is not the root module.
 - Added `Endpoint.ClaimMount`, which `rest.Mount` uses to mount an endpoint once. rpc no longer imports the root module's `internal/mount`. **Breaking** for module graphs that select this rpc release with `rest` v0.1.x or earlier, which still claims endpoints through `internal/mount`: upgrade `rest` together with `rpc`.
 - **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
 
-### Planned for rest
+## [rest 0.2.0] - 2026-12-14
+
+### Changed
 
 - Added `Server`, built with `NewServer`, which serves gRPC, the HTTP/JSON gateway and `/livez` and `/readyz` from one set of options, with panic recovery and deadlines on every RPC, HTTP middleware, and one `Instrumentation` for traces and metrics. It has the methods of an srv endpoint, so `srv.Serve` runs it. The server sets the gateway's `RPC`, `Propagate` and `Route` options itself, from `Middleware` and `Instrumentation`, and `NewServer` panics if `ServerOptions.Gateway` sets them.
 - Added `ServerOptions.TrustedProxies`, which applies `trans.TrustProxies` before all other HTTP handling.
@@ -77,7 +83,9 @@ names the module it affects when that is not the root module.
 - `Mount` claims the endpoint with `rpc.Endpoint.ClaimMount` instead of the root module's `internal/mount`; requires the matching `rpc` release.
 - **Breaking:** error messages start with `rest:` instead of `trans:`.
 
-### Planned for proto/v0.3.0
+## [proto 0.3.0] - 2026-12-14
+
+### Changed
 
 - Added `trans/v1/access.proto` and the `(trans.v1.access)` method option for public, authenticated, and scope-restricted methods.
 - Access compatibility tests require `rpc` v0.3.0.
@@ -88,7 +96,9 @@ names the module it affects when that is not the root module.
 - Path fields are checked with `route.CheckPathField`, as `rest` checks them at registration: well-known value types such as `google.protobuf.Timestamp` are now accepted, and the errors name the rule.
 - **Breaking:** generated `Register<Service>Trans` functions report a nil implementation as `rest: nil implementation for <service>` instead of `trans: ...`. Regenerate committed code.
 
-### Planned for ws
+## [ws 0.3.0] - 2026-12-14
+
+### Changed
 
 - **Breaking:** the default origin check compares only the host and port of `Origin` with the request's, no longer the scheme, so an `https://` page reaches a server behind a proxy that terminates TLS. Previously such same-host browsers got 403. An `Origin` whose scheme is neither `http` nor `https` is still rejected.
 - **Breaking:** a frame whose payload length is not minimally encoded, or a control frame that uses an extended length, fails the connection with 1002, as RFC 6455 section 5.2 requires. This applies to `Conn` on both sides. Previously such frames were accepted.
@@ -104,7 +114,9 @@ names the module it affects when that is not the root module.
 - Added `CloseReasoner`, a `CloseCoder` with a `WebSocketCloseReason() string` method that sets the close frame's reason for an accepted code. A reason longer than 123 bytes is cut at a UTF-8 character boundary; one that is not valid UTF-8 keeps the generic reason.
 - Added `AllowOrigins`, a `CheckOrigin` policy for a list of origins that compares host and port as the default policy does.
 
-### Planned for sse
+## [sse 0.2.0] - 2026-12-14
+
+### Changed
 
 - With a nil `onError`, an error before the response starts that has an `HTTPStatus() int` method returning a 4xx or 5xx status responds with that status and the matching code, a subscription canceled by `Shutdown` or by the client before it started with 503, and other errors with 500. `Server.Logger` records the errors that respond with a 5xx status. Previously every such error was an unlogged 500.
 - A `ResponseWriter` that does not support write deadlines, such as `httptest.ResponseRecorder` or a middleware wrapper without `Unwrap`, streams without a deadline per frame. Previously the subscription failed with 500.
