@@ -8,11 +8,28 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Added
+
+- `Domain` declares an API's public errors in one line each: `Domain.Error(code, reason, message)` returns an errs error with the canonical code, the business reason and the public message.
+- `TrustProxies` attributes requests from trusted reverse proxies to the client that `X-Forwarded-For` names, by setting the request's `RemoteAddr`.
+
 ### Planned for rpc/v0.3.0
 
 - Added `mw.Bearer` for unary and streaming clients and `mw.Authorize` for method-level access declarations.
 - `mw.Authenticate` bypasses verification for declared public methods and gRPC health methods. It maps `SEAL_FORBIDDEN` to `PermissionDenied`.
+- `mw.Authorize` runs its check on every method that is not public, with no scopes for an empty declaration, so it also stops anonymous callers that `mw.Identify` let through.
+- Added `mw.Log`, which writes one record per finished call with its method, code, duration and the unfiltered error, at a level chosen by the code (`mw.CodeLevel` by default).
+- Added `mw.MapErrors`, which passes every error a handler returns through one function, so an API translates its domain errors into public ones in one place.
+- Added `mw.Identify`, which passes the Authorization value to a function on every method, public ones included, and returns that function's errors unchanged. Use it when public methods still need to know their caller.
 - **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
+
+### Planned for rest
+
+- Added `Server`, built with `NewServer`, which serves gRPC, the HTTP/JSON gateway and `/livez` and `/readyz` from one set of options, with panic recovery and deadlines on every RPC, HTTP middleware, and one `Instrumentation` for traces and metrics. It has the methods of an srv endpoint, so `srv.Serve` runs it.
+- Added `ServerOptions.TrustedProxies`, which applies `trans.TrustProxies` before all other HTTP handling.
+- A call the gateway makes in-process for an HTTP request has the client's address, from the request's `RemoteAddr`, as its gRPC peer, so interceptors find the browser's address with `peer.FromContext`. Other in-process calls keep `LocalAddr`.
+- `Server`'s `/livez` and `/readyz` bypass `HTTPMiddleware` and `Instrumentation.HTTP`, so probes leave no access log records or spans.
+- Added `Options.Route`, called with each matched request and its binding's path template, so HTTP spans and metrics can be named after the route. Pass `telemetry.SetHTTPRoute` from `obs/telemetry`.
 
 ### Planned for proto/v0.3.0
 

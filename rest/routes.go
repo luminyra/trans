@@ -96,6 +96,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				if r.Method == binding.method {
+					g.route(r, binding)
 					binding.handle(g, w, r, params)
 					return
 				}
@@ -114,6 +115,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if head != nil {
+		g.route(r, head)
 		head.handle(g, w, r, headParams)
 		return
 	}
@@ -124,6 +126,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(allowed)
 	w.Header().Set("Allow", strings.Join(slices.Compact(allowed), ", "))
 	g.WriteError(w, r, newHTTPStatusError(http.StatusMethodNotAllowed))
+}
+
+func (g *Gateway) route(r *http.Request, b *Binding) {
+	if g.opts.Route != nil {
+		g.opts.Route(r, b.path)
+	}
 }
 
 func (g *Gateway) enter() bool {

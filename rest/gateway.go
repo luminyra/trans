@@ -105,6 +105,13 @@ type Options struct {
 	// Nil forwards the incoming trace headers unchanged.
 	Propagate func(context.Context, rpc.MetadataCarrier)
 
+	// Route, when set, is called with each request that matches a binding
+	// and the binding's path template, such as "/v1/orders/{id}", before
+	// the binding handles it. Use it to name HTTP spans and metrics after
+	// the route rather than the prefix the gateway is mounted under; with
+	// github.com/luminyra/obs/telemetry, pass telemetry.SetHTTPRoute.
+	Route func(r *http.Request, template string)
+
 	// ErrorBody returns the JSON body for an error that ends a browser request
 	// before its response starts: routing, request binding, unary RPC
 	// errors, SSE errors before the first event and rejected WebSocket
@@ -310,6 +317,7 @@ func (g *Gateway) outgoing(ctx context.Context, r *http.Request) context.Context
 }
 
 func outgoingContext(ctx context.Context, r *http.Request, keys []forwardKey, propagate func(context.Context, rpc.MetadataCarrier)) context.Context {
+	ctx = withClientAddr(ctx, r)
 	md, _ := metadata.FromOutgoingContext(ctx) // A copy; callers keep their own metadata.
 	for _, key := range keys {
 		v := r.Header[key.header]

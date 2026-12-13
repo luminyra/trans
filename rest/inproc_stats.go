@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/protobuf/proto"
 )
@@ -18,6 +19,7 @@ type rpcStats struct {
 	handlers []stats.Handler
 	begin    time.Time
 	method   string
+	peer     *peer.Peer
 }
 
 func startStats(ctx context.Context, handlers []stats.Handler, method string, clientStream, serverStream bool) (context.Context, *rpcStats) {
@@ -28,10 +30,14 @@ func startStats(ctx context.Context, handlers []stats.Handler, method string, cl
 	for _, h := range handlers {
 		ctx = h.TagRPC(ctx, info)
 	}
-	s := &rpcStats{ctx: ctx, handlers: handlers, begin: time.Now(), method: method}
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		p = &localPeer
+	}
+	s := &rpcStats{ctx: ctx, handlers: handlers, begin: time.Now(), method: method, peer: p}
 	md, _ := metadata.FromIncomingContext(ctx)
 	s.handle(&stats.Begin{BeginTime: s.begin, IsClientStream: clientStream, IsServerStream: serverStream})
-	s.handle(&stats.InHeader{Header: md, FullMethod: method, RemoteAddr: localPeer.Addr, LocalAddr: localPeer.LocalAddr})
+	s.handle(&stats.InHeader{Header: md, FullMethod: method, RemoteAddr: p.Addr, LocalAddr: p.LocalAddr})
 	return ctx, s
 }
 
@@ -57,7 +63,7 @@ func (s *rpcStats) outPayload(m any) {
 
 func (s *rpcStats) outHeader(md metadata.MD) {
 	if s != nil {
-		s.handle(&stats.OutHeader{Header: md.Copy(), FullMethod: s.method, RemoteAddr: localPeer.Addr, LocalAddr: localPeer.LocalAddr})
+		s.handle(&stats.OutHeader{Header: md.Copy(), FullMethod: s.method, RemoteAddr: s.peer.Addr, LocalAddr: s.peer.LocalAddr})
 	}
 }
 

@@ -120,8 +120,10 @@ func (a *access) merge(raw []byte) bool {
 }
 
 // Authorize enforces the (trans.v1.access) option declared on each method.
-// Install it after Authenticate. Public methods and empty declarations pass.
-// For declared scopes, check must return nil. Undeclared methods return
+// Install it after Authenticate or Identify. Public methods pass. For every
+// other declared method, check runs with the declared scopes, none for an
+// empty declaration, and must return nil: it must also fail for an
+// anonymous caller, which Identify lets through. Undeclared methods return
 // PermissionDenied. Pass seal.RequireScopes as check. A nil check panics.
 func Authorize(check func(ctx context.Context, scopes ...string) error) Server {
 	if check == nil {
@@ -132,7 +134,7 @@ func Authorize(check func(ctx context.Context, scopes ...string) error) Server {
 		if !rule.declared {
 			return status.Errorf(codes.PermissionDenied, "no access rule for %s", method)
 		}
-		if !rule.public && len(rule.scopes) != 0 {
+		if !rule.public {
 			if err := check(ctx, slices.Clone(rule.scopes)...); err != nil {
 				return authenticationFailure(err)
 			}

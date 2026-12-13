@@ -27,3 +27,21 @@ func TestInvalidReasonPanics(t *testing.T) {
 		}()
 	}
 }
+
+func TestDomainError(t *testing.T) {
+	const orders Domain = "orders.example.com"
+	err := orders.Error(NotFound, "ORDER_NOT_FOUND", "Order not found.")
+	p := Public(err)
+	if p.Code != NotFound || p.Status != 404 || p.Message != "Order not found." || p.Domain != "orders.example.com" || p.Reason != "ORDER_NOT_FOUND" {
+		t.Fatalf("problem %+v", p)
+	}
+	if err.Error() != "Order not found." {
+		t.Fatalf("Error() = %q", err.Error())
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("an invalid reason did not panic")
+		}
+	}()
+	orders.Error(NotFound, "order-not-found", "x")
+}

@@ -41,3 +41,20 @@ func Reason(domain, name string) slog.Attr {
 func validReason(domain, name string) bool {
 	return len(domain) <= 253 && reasonDomain.MatchString(domain) && reasonName.MatchString(name)
 }
+
+// Domain is the domain of an API's business reasons, such as
+// "orders.example.com". Its Error method declares the API's public errors
+// in one line each:
+//
+//	const orders trans.Domain = "orders.example.com"
+//
+//	var errOrderNotFound = orders.Error(trans.NotFound, "ORDER_NOT_FOUND", "Order not found.")
+type Domain string
+
+// Error returns an errs error with the canonical code, the reason in d and
+// the public message, which is also its Error text. Like [Reason], it
+// panics if the domain or the reason is invalid, so declare the errors as
+// package-level variables. Keep the message a fixed string: a client sees it.
+func (d Domain) Error(code Code, reason, message string) error {
+	return errs.New(message, Status(code), errs.Public.Attr(message), Reason(string(d), reason))
+}

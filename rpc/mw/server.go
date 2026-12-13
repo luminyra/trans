@@ -100,6 +100,48 @@ func Authenticate(fn func(context.Context, string) (context.Context, error)) Ser
 	})
 }
 
+// Identify passes the Authorization metadata value to fn on every method,
+// public ones included, and continues with the context fn returns. Use it
+// instead of [Authenticate] when public methods still need to know their
+// caller, for example to limit requests per account or to accept an optional
+// credential, and leave method access to [Authorize].
+//
+// A request without the value reaches fn with "", so fn decides whether an
+// anonymous call may go on. More than one value fails with Unauthenticated
+// before fn runs. Errors from fn return unchanged, so fn chooses their status;
+// return a gRPC status or a trans error rather than a diagnostic.
+func Identify(fn func(context.Context, string) (context.Context, error)) Server {
+	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+		values := metadata.ValueFromIncomingContext(ctx, "authorization")
+		if len(values) > 1 {
+			return status.Error(codes.Unauthenticated, "unauthenticated")
+		}
+		var authorization string
+		if len(values) == 1 {
+			authorization = values[0]
+		}
+		identified, err := fn(ctx, authorization)
+		if err != nil {
+			return err
+		}
+		return next(identified)
+	})
+}
+
+// MapErrors passes each error a handler returns through fn, so an API can
+// turn its domain errors into public ones in one place instead of in every
+// method. fn sees only non-nil errors and returns the error to send, or
+// the same error to leave it alone. Put MapErrors innermost, after
+// [Log], so the log records the code the client receives.
+func MapErrors(fn func(error) error) Server {
+	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+		if err := next(ctx); err != nil {
+			return fn(err)
+		}
+		return nil
+	})
+}
+
 // This is the code of seal.ErrForbidden. RPC does not import seal.
 const sealForbidden = "SEAL_FORBIDDEN"
 

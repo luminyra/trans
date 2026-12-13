@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -262,6 +263,21 @@ func TestConcurrentMounts(t *testing.T) {
 	}
 	if mounted != 1 {
 		t.Fatalf("successful mounts = %d, want 1", mounted)
+	}
+}
+
+func TestRouteHook(t *testing.T) {
+	var routes []string
+	g := gatewayWithBindings(t, Options{Route: func(r *http.Request, template string) {
+		routes = append(routes, r.Method+" "+template)
+	}}, testRoute("GET", "/v1/{name=jobs/*}:run"))
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		requestRoute(g, method, "/v1/jobs/a:run")
+	}
+	requestRoute(g, http.MethodGet, "/missing")
+	want := []string{"GET /v1/{name=jobs/*}:run", "HEAD /v1/{name=jobs/*}:run"}
+	if !slices.Equal(routes, want) {
+		t.Fatalf("routes %q, want %q: only matched requests are reported", routes, want)
 	}
 }
 

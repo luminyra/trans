@@ -57,8 +57,10 @@ func TestAccessExtensionCompatibility(t *testing.T) {
 				handlers++
 				return nil, nil
 			})
+			// Every declared method that is not public is checked, with or
+			// without scopes; an undeclared one is denied unchecked.
 			wantChecks, wantHandlers := 0, 0
-			if len(wantScopes) > 0 {
+			if tc.access != nil && !tc.access.GetPublic() {
 				wantChecks = 1
 			}
 			if tc.code == codes.OK {

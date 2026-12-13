@@ -132,7 +132,9 @@ func TestMethodAccess(t *testing.T) {
 					if ctx.Value(verifiedKey{}) != true || !slices.Equal(scopes, tc.scopes) {
 						t.Error("scope checker received the wrong identity or declaration")
 					}
-					scopes[0] = "changed"
+					if len(scopes) > 0 {
+						scopes[0] = "changed"
+					}
 					return tc.checkError
 				})
 				err := serverCall(auth, stream, ctx, fullMethod, func(ctx context.Context) error {
@@ -142,7 +144,7 @@ func TestMethodAccess(t *testing.T) {
 					})
 				})
 				wantScopes, wantHandler := 0, 0
-				if len(tc.scopes) > 0 {
+				if len(tc.scopes) > 0 || tc.name == "empty authenticated" {
 					wantScopes = 1
 				}
 				if tc.code == codes.OK {
@@ -157,6 +159,48 @@ func TestMethodAccess(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Identify admits anonymous callers, so Authorize must stop them at methods
+// that are not public.
+func TestAuthorizeAfterIdentify(t *testing.T) {
+	service := registerAccessFixture(t, map[string]*descriptorpb.MethodOptions{
+		"Public":  accessOption(accessMessage(true)),
+		"Private": accessOption(nil),
+	})
+	type verifiedKey struct{}
+	identify := mw.Identify(func(ctx context.Context, header string) (context.Context, error) {
+		if header == "" {
+			return ctx, nil
+		}
+		return context.WithValue(ctx, verifiedKey{}, true), nil
+	})
+	authorize := mw.Authorize(func(ctx context.Context, scopes ...string) error {
+		if ctx.Value(verifiedKey{}) != true {
+			return errors.New("anonymous")
+		}
+		return nil
+	})
+	for _, tc := range []struct {
+		method, header string
+		code           codes.Code
+	}{
+		{"Public", "", codes.OK},
+		{"Private", "", codes.Unauthenticated},
+		{"Private", "Bearer token", codes.OK},
+	} {
+		ctx := t.Context()
+		if tc.header != "" {
+			ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", tc.header))
+		}
+		method := "/" + service + "/" + tc.method
+		err := serverCall(identify, false, ctx, method, func(ctx context.Context) error {
+			return serverCall(authorize, false, ctx, method, func(context.Context) error { return nil })
+		})
+		if status.Code(err) != tc.code {
+			t.Errorf("%s with %q: %s, want %s", tc.method, tc.header, status.Code(err), tc.code)
+		}
 	}
 }
 

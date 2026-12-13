@@ -248,6 +248,46 @@ Once registration succeeds, call `endpoint.SetReady(true)` when the application 
 
 ## Common tasks
 
+### Serve gRPC, HTTP/JSON and health checks as one server
+
+`rest.NewServer` puts the endpoint, the gateway, the HTTP server and the health checks together, so a service states only what is its own:
+
+```go
+server := rest.NewServer(rest.ServerOptions{
+	GRPCAddr: ":9090", HTTPAddr: ":8080", Logger: logger,
+	Middleware:      []mw.Server{mw.Identify(identify), mw.Log(logger, mw.LogConfig{}), mw.Authorize(authorize)},
+	Gateway:         rest.Options{SSE: &sse.Server{}, WebSocket: &ws.Server{}},
+	Handlers:        map[string]http.Handler{"GET /.well-known/jwks.json": jwks},
+	HTTPMiddleware:  []func(http.Handler) http.Handler{accessLog},
+	Instrumentation: oteltrans.Instrumentation(ins), // github.com/luminyra/obs/oteltrans
+})
+if err := ordersv1.RegisterOrderServiceTrans(server.Gateway(), impl); err != nil {
+	return err
+}
+app.Add(srv.Serve("server", server)) // github.com/luminyra/srv starts, readies and drains it
+```
+
+Every RPC, native or from the gateway, runs panic recovery and a deadline (10 seconds for unary calls unless the caller asks for less; see `ServerOptions.Deadline`), then `Middleware`. `GET /livez` always answers 200, and `GET /readyz` follows `SetReady`, or the handler in `ServerOptions.Ready`, such as srv's `App.ReadyHandler`. Both probes bypass `HTTPMiddleware` and the HTTP instrumentation, so they leave no access log records or spans. `Shutdown` drains the gateway and HTTP together, then gRPC. `Server` has the methods srv expects of an endpoint, including `Close` and `SetReady`; without srv, call `Start`, `SetReady(true)`, `Wait` and `Shutdown` yourself.
+
+### Find the client behind a reverse proxy
+
+Set `ServerOptions.TrustedProxies` to the proxies' addresses. A request from one of them is attributed to the client its `X-Forwarded-For` names: the rightmost address that is not itself a trusted proxy. That address becomes the request's `RemoteAddr` before any middleware, so access logs see it, and the peer of the RPCs the gateway makes for the request, so `peer.FromContext` in an interceptor finds the browser's address on gateway calls and the caller's on native ones. `X-Forwarded-For` from anyone else is ignored. A plain `net/http` service gets the same with `trans.TrustProxies(prefixes...)`.
+
+```go
+server := rest.NewServer(rest.ServerOptions{
+	// ...
+	TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+})
+```
+
+### Log every call
+
+```go
+mw.Log(logger, mw.LogConfig{})
+```
+
+`mw.Log` writes one record per finished call with `rpc.method`, `rpc.code`, `duration` and the error the handler returned, before it is filtered for the client, so the log keeps the cause the client never sees. It never logs requests or responses. Calls that succeed log at Debug, client errors such as `NotFound` at Info, `DeadlineExceeded` at Warn and server faults such as `Internal` or `Unavailable` at Error; set `LogConfig.Level` to change that. Put it after the middleware that identifies the caller, so a log handler can add the caller from the context, and before the middleware that may reject the call.
+
 ### Call a server in another process
 
 Set `Options.Conn` to a `*grpc.ClientConn`. Browser bindings then call through that connection instead of in-process, and the remote server's options apply as usual. A gateway that only fronts a remote server needs no gRPC server of its own: create it with `rest.New(nil, opts)` and register services without `Install`.
@@ -259,7 +299,10 @@ Put interceptors and stats handlers, such as `otelgrpc.NewServerHandler()`, in `
 To correlate browser requests, native gRPC calls and application logs, configure
 an OpenTelemetry tracer provider, wrap the gateway in HTTP instrumentation and
 set `Options.Propagate` (see [Forward request headers](#forward-request-headers)).
-Use the server stats handler for both gRPC paths. The [observability example](examples/observability)
+Use the server stats handler for both gRPC paths. When the gateway is mounted
+under a prefix of a `http.ServeMux`, such as `/`, set `Options.Route` to
+`telemetry.SetHTTPRoute` so HTTP spans and metrics are named after the matched
+binding, such as `POST /v1/orders`, rather than the prefix. The [observability example](examples/observability)
 shows the complete setup with `obs` and `obs/telemetry`.
 
 ### Declare bindings by hand
@@ -372,6 +415,18 @@ func lookup(id string) error {
 		reasonOrderNotFound,
 	)
 }
+```
+
+An API with many such errors declares them through its `trans.Domain`, one
+line each, with the code, the reason and the public message:
+
+```go
+const orders trans.Domain = "orders.example.com"
+
+var (
+	errOrderNotFound = orders.Error(trans.NotFound, "ORDER_NOT_FOUND", "Order not found.")
+	errOrderClosed   = orders.Error(trans.FailedPrecondition, "ORDER_CLOSED", "The order is closed.")
+)
 ```
 
 The native RPC returns `NOT_FOUND` with a `google.rpc.ErrorInfo` containing
@@ -510,12 +565,37 @@ gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID"}
 Import `trans/v1/access.proto` in the service contract and add `(trans.v1.access)`
 to every method covered by this chain. Use `{public: true}` for public methods,
 `{}` for any authenticated caller, and `{scopes: ["orders.read"]}` to require a
-scope. Omission returns `PermissionDenied`. The standard gRPC health methods
+scope. `mw.Authorize` calls its check for every method that is not public, with
+no scopes for `{}`, so the check must also reject an anonymous caller. Omission returns `PermissionDenied`. The standard gRPC health methods
 are public. Tenant identity comes from the verified token's `tid` claim.
+
+`mw.Authenticate` skips public methods and turns every failure into `Unauthenticated`. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
+
+```go
+unary, stream := mw.ServerChain(mw.Recover(logger),
+    mw.Identify(func(ctx context.Context, authorization string) (context.Context, error) {
+        if authorization == "" {
+            return ctx, nil // anonymous: Authorize admits it only to public methods
+        }
+        return verifier.Authenticate(ctx, authorization)
+    }),
+    mw.Authorize(seal.RequireScopes))
+```
 
 Use `mw.Bearer` on the outgoing connection with a token source such as
 `seal.Forward`. `mw.Propagate` selects `x-request-id` by default. For legacy
 forwarding, explicitly select `x-tenant` with `mw.Propagate("x-tenant")`.
+
+To translate domain errors into public ones in one place rather than in every method, put `mw.MapErrors` last in the chain, after `mw.Log`, so the log records the code the client receives:
+
+```go
+mw.MapErrors(func(err error) error {
+    if errors.Is(err, orders.ErrNotFound) {
+        return errOrderNotFound // a public trans error
+    }
+    return err
+})
+```
 
 Use `mw.Skip` to exempt named methods from a specific interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status. Hedging is limited to read-only unary methods. The outer client timeout covers all attempts.
 
@@ -598,7 +678,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies` |
 | rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service` and the binding constructors |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |

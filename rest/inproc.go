@@ -5,6 +5,8 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 
@@ -181,11 +183,42 @@ func serverContext(ctx context.Context, ts grpc.ServerTransportStream) context.C
 	md, _ := metadata.FromOutgoingContext(ctx)
 	ctx = metadata.NewIncomingContext(ctx, md)
 	ctx = metadata.NewOutgoingContext(ctx, nil)
-	ctx = peer.NewContext(ctx, &localPeer)
+	p := callerPeer(ctx)
+	if p != &localPeer {
+		// The handler's own in-process calls come from the server, not
+		// from the HTTP client.
+		ctx = context.WithValue(ctx, clientAddrKey{}, nil)
+	}
+	ctx = peer.NewContext(ctx, p)
 	return grpc.NewContextWithServerTransportStream(ctx, ts)
 }
 
-// LocalAddr is the peer address of in-process calls.
+// clientAddrKey carries the address of the HTTP client that a gateway
+// call is made for, from the gateway to the in-process server.
+type clientAddrKey struct{}
+
+// withClientAddr records the HTTP client's address for the RPC that the
+// gateway makes for r, when RemoteAddr is an IP address and port.
+func withClientAddr(ctx context.Context, r *http.Request) context.Context {
+	addr, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, clientAddrKey{}, net.TCPAddrFromAddrPort(addr))
+}
+
+// callerPeer returns the HTTP client as the peer of a gateway call, or
+// LocalAddr for any other in-process call.
+func callerPeer(ctx context.Context) *peer.Peer {
+	if addr, ok := ctx.Value(clientAddrKey{}).(net.Addr); ok {
+		return &peer.Peer{Addr: addr, LocalAddr: LocalAddr{}}
+	}
+	return &localPeer
+}
+
+// LocalAddr is the peer address of in-process calls that no HTTP request
+// made. The peer of a call that the gateway makes for an HTTP request is
+// the client's address, from the request's RemoteAddr.
 type LocalAddr struct{}
 
 // Network returns "inprocess".

@@ -170,6 +170,22 @@ func TestLocalUnary(t *testing.T) {
 		t.Fatalf("interceptor order %v", order)
 	}
 
+	// A call the gateway makes for an HTTP request has the client as its
+	// peer; the handler's own in-process calls do not.
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "192.0.2.1:4242"
+	viaGateway := serverContext(withClientAddr(t.Context(), r), &localTransport{})
+	if p, _ := peer.FromContext(viaGateway); p.Addr.String() != "192.0.2.1:4242" || p.Addr.Network() != "tcp" {
+		t.Fatalf("gateway call peer %v", p.Addr)
+	}
+	if p, _ := peer.FromContext(serverContext(viaGateway, &localTransport{})); p.Addr.Network() != "inprocess" {
+		t.Fatalf("nested call peer %v", p.Addr)
+	}
+	r.RemoteAddr = "pipe"
+	if p, _ := peer.FromContext(serverContext(withClientAddr(t.Context(), r), &localTransport{})); p.Addr.Network() != "inprocess" {
+		t.Fatalf("peer for an unparseable RemoteAddr: %v", p.Addr)
+	}
+
 	for _, tc := range []struct {
 		method, value string
 		code          codes.Code

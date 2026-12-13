@@ -91,6 +91,69 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 	}
 }
 
+func TestIdentify(t *testing.T) {
+	type key struct{}
+	rejected := status.Error(codes.Unauthenticated, "bad credential")
+	identify := mw.Identify(func(ctx context.Context, authorization string) (context.Context, error) {
+		switch authorization {
+		case "":
+			return ctx, nil
+		case "Bearer ok":
+			return context.WithValue(ctx, key{}, "caller"), nil
+		default:
+			return nil, rejected
+		}
+	})
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			headers []string
+			caller  any
+			err     error
+			code    codes.Code
+		}{
+			{nil, nil, nil, codes.OK},
+			{[]string{"Bearer ok"}, "caller", nil, codes.OK},
+			{[]string{"Bearer bad"}, nil, rejected, codes.Unauthenticated},
+			{[]string{"Bearer ok", "Bearer ok"}, nil, nil, codes.Unauthenticated},
+		} {
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{"authorization": tc.headers})
+			called := false
+			// Unlike Authenticate, Identify runs on the public health method too.
+			err := serverCall(identify, stream, ctx, "/grpc.health.v1.Health/Check", func(c context.Context) error {
+				called = true
+				if c.Value(key{}) != tc.caller {
+					t.Errorf("%v: caller %v, want %v", tc.headers, c.Value(key{}), tc.caller)
+				}
+				return nil
+			})
+			if status.Code(err) != tc.code || (tc.err != nil && err != tc.err) || called != (tc.code == codes.OK) {
+				t.Errorf("stream=%v %v: err %v, called %v", stream, tc.headers, err, called)
+			}
+		}
+	}
+}
+
+func TestMapErrors(t *testing.T) {
+	missing := errors.New("order missing")
+	public := status.Error(codes.NotFound, "Order not found.")
+	m := mw.MapErrors(func(err error) error {
+		if errors.Is(err, missing) {
+			return public
+		}
+		return err
+	})
+	other := errors.New("database down")
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct{ returned, want error }{
+			{nil, nil}, {fmt.Errorf("get: %w", missing), public}, {other, other},
+		} {
+			if got := serverCall(m, stream, t.Context(), method, func(context.Context) error { return tc.returned }); got != tc.want {
+				t.Errorf("stream=%v: %v became %v, want %v", stream, tc.returned, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestServerDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, tc := range []struct {
