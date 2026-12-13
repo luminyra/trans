@@ -665,6 +665,8 @@ mux.HandleFunc("GET /v1/orders/{id}/events", func(w http.ResponseWriter, r *http
 
 `Serve` waits up to 250 ms for the first event before committing the response, so an error returned early still reaches the client as an HTTP error: pass an `onError` function to write it, or `nil` for problem details. A subscription rejected during shutdown reaches `onError` as an error with an `HTTPStatus()` method. With `nil`, an error with an `HTTPStatus()` method gets that status and any other error 500, which `sse.Server.Logger` records. After that, `Serve` sends heartbeat comments while the stream is idle and cancels `ctx` when the client goes away. The [example](sse/example_test.go) runs a complete stream.
 
+Use `ServeEvents` to give events a type: `emit(sse.Event{Type: "done"})` lets the page close its `EventSource` instead of reconnecting. `sse.Server.Retry` tells browsers how long to wait before reconnecting after the stream ends.
+
 ### WebSocket
 
 ```go

@@ -6,7 +6,8 @@
 // [Emitter] until it returns or the client goes away. The server delays the
 // response briefly so that an early error can still be returned as an HTTP
 // error, sends heartbeat comments while the stream is idle, and drains active
-// subscriptions on [Server.Shutdown].
+// subscriptions on [Server.Shutdown]. [Server.ServeEvents] also sends event
+// types, and [Server.Retry] sets the browser's reconnection delay.
 package sse
 
 import (
@@ -17,6 +18,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,11 @@ type Server struct {
 	// HeartbeatInterval is the idle time between comment frames on an open
 	// stream. Zero uses 15 seconds. A negative value disables heartbeats.
 	HeartbeatInterval time.Duration
+	// Retry, when positive, is sent in the stream's first frame as the retry
+	// field, in milliseconds, so that browsers wait that long before they
+	// reconnect after the stream ends. Zero leaves the browser's default,
+	// about three seconds.
+	Retry time.Duration
 	// Logger receives the errors that end a stream after it starts, and
 	// those that fail it with a 5xx status before it starts when onError is
 	// nil. Nil uses slog.Default.
@@ -50,6 +57,22 @@ type subscription struct{ cancel context.CancelFunc }
 // so the same function type can be named by packages that do not import sse.
 type Emitter = func(id string, data []byte) error
 
+// Event is one event for [Server.ServeEvents].
+type Event struct {
+	// ID is the event ID, which a reconnecting browser sends back in
+	// Last-Event-ID. Empty omits it.
+	ID string
+	// Type is the event type, the event field, which browsers dispatch to
+	// listeners added with addEventListener(Type). Empty omits it, so
+	// browsers dispatch a "message" event.
+	Type string
+	// Data is the UTF-8 payload. Each line becomes one data field.
+	Data []byte
+}
+
+// EventEmitter sends one [Event]. Like [Emitter], it is a type alias.
+type EventEmitter = func(Event) error
+
 // Serve runs one GET subscription. The callback sends complete UTF-8 events
 // serially and must honor cancellation. An empty ID omits the event ID. The
 // callback must finish using send before returning. An idle stream starts
@@ -63,6 +86,16 @@ type Emitter = func(id string, data []byte) error
 // streaming starts, errors end the response.
 // The request context carries outgoing metadata.
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.Context, Emitter) error, onError func(http.ResponseWriter, *http.Request, error)) {
+	s.ServeEvents(w, r, func(ctx context.Context, emit EventEmitter) error {
+		return run(ctx, func(id string, data []byte) error { return emit(Event{ID: id, Data: data}) })
+	}, onError)
+}
+
+// ServeEvents is like [Server.Serve] with events that may also have a type,
+// such as a final "done" or "error" event after which the page calls
+// EventSource.close instead of letting the browser reconnect. The event ID
+// and type must be valid UTF-8 without NUL, CR or LF.
+func (s *Server) ServeEvents(w http.ResponseWriter, r *http.Request, run func(context.Context, EventEmitter) error, onError func(http.ResponseWriter, *http.Request, error)) {
 	ctx, cancel := context.WithCancel(r.Context())
 	sub := &subscription{cancel}
 	s.mu.Lock()
@@ -137,6 +170,16 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.
 		if !committed {
 			headers(w)
 			committed = true
+			if s.Retry > 0 {
+				// A retry field on its own dispatches no event.
+				retry := max(s.Retry.Milliseconds(), 1)
+				if _, err := w.Write(strconv.AppendInt([]byte("retry: "), retry, 10)); err != nil {
+					return err
+				}
+				if _, err := io.WriteString(w, "\n\n"); err != nil {
+					return err
+				}
+			}
 		}
 		if _, err := w.Write(frame); err != nil {
 			return err
@@ -152,16 +195,19 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.
 		}
 		return nil
 	}
-	send := func(id string, data []byte) error {
+	send := func(e Event) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !utf8.Valid(data) || !utf8.ValidString(id) || strings.ContainsAny(id, "\x00\r\n") {
+		if !utf8.Valid(e.Data) || !validField(e.ID) {
 			return errors.New("sse: invalid event ID or UTF-8 data")
+		}
+		if !validField(e.Type) {
+			return errors.New("sse: invalid event type")
 		}
 		writerMu.Lock()
 		defer writerMu.Unlock()
-		frame = appendEvent(frame[:0], id, data)
+		frame = appendEvent(frame[:0], e)
 		err := writeFrame(frame)
 		if cap(frame) > maxRetainedFrame {
 			frame = nil // do not hold on to one unusually large event
@@ -311,14 +357,25 @@ func writeProblem(w http.ResponseWriter, status int, code string) {
 // maxRetainedFrame is the largest frame buffer kept for the next event.
 const maxRetainedFrame = 64 << 10
 
-// appendEvent appends one event frame: an optional id line, a data line per
-// line of data, and a blank line.
-func appendEvent(b []byte, id string, data []byte) []byte {
-	if id != "" {
+// validField reports whether s may be the value of a one-line field.
+func validField(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsAny(s, "\x00\r\n")
+}
+
+// appendEvent appends one event frame: optional id and event lines, a data
+// line per line of data, and a blank line.
+func appendEvent(b []byte, e Event) []byte {
+	if e.ID != "" {
 		b = append(b, "id: "...)
-		b = append(b, id...)
+		b = append(b, e.ID...)
 		b = append(b, '\n')
 	}
+	if e.Type != "" {
+		b = append(b, "event: "...)
+		b = append(b, e.Type...)
+		b = append(b, '\n')
+	}
+	data := e.Data
 	for {
 		line, rest, more := splitLine(data)
 		b = append(b, "data: "...)

@@ -94,6 +94,8 @@ names the module it affects when that is not the root module.
 - A `ResponseWriter` that does not support write deadlines, such as `httptest.ResponseRecorder` or a middleware wrapper without `Unwrap`, streams without a deadline per frame. Previously the subscription failed with 500.
 - After a stream that started, `Serve` leaves a write deadline of `WriteTimeout` for the writes net/http makes after it returns, such as the final chunk. Previously the last frame cleared every deadline, including `http.Server.WriteTimeout`.
 - The response sets `X-Accel-Buffering: no`, so nginx forwards events and heartbeats without buffering them.
+- Added `Server.ServeEvents` with `Event`, whose `Type` sets the `event` field, so a stream can end with an event such as `done` after which the page closes its `EventSource`. `Serve` is unchanged.
+- Added `Server.Retry`, sent as the `retry` field before the first frame so that browsers wait that long before reconnecting.
 
 ## [rest 0.1.2] - 2026-12-10
 
