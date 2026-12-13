@@ -8,6 +8,12 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.2.1] - 2026-12-14
+
+### Fixed
+
+- A client stream that the server rejects after its whole body arrived no longer spoils the kept-alive HTTP/1 connection, on which the next request failed with 499 `CANCELLED`. When the gateway has to interrupt an upload, it now closes the connection after the response. Affects `rest/v0.2.0`.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added
