@@ -746,3 +746,21 @@ func TestResponseHeaders(t *testing.T) {
 		}
 	}
 }
+
+// Rejecting a client stream whose body has already arrived must not spoil
+// the kept-alive connection for the requests that follow on it.
+func TestClientStreamRejectionKeepsLaterRequests(t *testing.T) {
+	server := httptest.NewServer(localFiles(t, Options{}))
+	t.Cleanup(server.Close)
+	for i := range 200 {
+		resp, err := server.Client().Post(server.URL+"/join", "application/x-ndjson", strings.NewReader("\"stop\"\n"))
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "stopped early") {
+			t.Fatalf("request %d: %d %s %v", i, resp.StatusCode, body, err)
+		}
+	}
+}

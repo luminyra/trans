@@ -182,7 +182,7 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 			}
 			defer cancel()
 			req := Request(new(In))
-			stop := interruptBody(ctx, w)
+			stop := interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
 			if err != nil {
@@ -227,9 +227,16 @@ func unaryContext(r *http.Request, timeout time.Duration) (context.Context, cont
 // done, since reads do not watch the context, so a client that stalls its
 // upload cannot outlast the call's deadline. The returned function stops
 // watching. It does nothing when w cannot set a read deadline.
-func interruptBody(ctx context.Context, w http.ResponseWriter) func() bool {
+// Call the returned function once the body has been read: if the deadline
+// was set meanwhile, it keeps the connection from being reused.
+func interruptBody(ctx context.Context, w http.ResponseWriter, r *http.Request) func() {
 	rc := http.NewResponseController(w)
-	return context.AfterFunc(ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
+	stop := context.AfterFunc(ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
+	return func() {
+		if !stop() && r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+		}
+	}
 }
 
 // parseGRPCTimeout parses the gRPC wire format: at most eight digits and a

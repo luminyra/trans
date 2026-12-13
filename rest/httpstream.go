@@ -54,7 +54,7 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 			ctx, stopped := g.untilShutdown(ctx)
 			defer stopped()
 			req := Request(new(In))
-			stop := interruptBody(ctx, w)
+			stop := interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
 			if err != nil {
@@ -232,16 +232,19 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 			// for the client's next message.
 			resp := Response(new(Out))
 			var final error
-			received := make(chan struct{})
+			received := make(chan struct{}) // final and resp are ready
+			settled := make(chan struct{})  // the body is left alone from here on
 			rc := http.NewResponseController(w)
 			var mu sync.Mutex
-			uploading := true
+			uploading, interrupted := true, false
 			go func() {
+				defer close(settled)
 				final = stream.RecvMsg(resp)
-				close(received)
 				mu.Lock()
 				defer mu.Unlock()
-				if uploading {
+				interrupted = uploading
+				close(received)
+				if interrupted {
 					// A read deadline after the body has been read would break
 					// the connection's keep-alive, so set it only before then.
 					_ = rc.SetReadDeadline(time.Now())
@@ -249,8 +252,30 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 			}()
 			defer func() {
 				cancel() // Abandon the call, if it is still running.
-				<-received
+				<-settled
 			}()
+			// endUpload stops the goroutine from interrupting the body and
+			// reports whether it already has, because the server ended the
+			// call first.
+			endUpload := func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				uploading = false
+				return interrupted
+			}
+			// The body may have ended before this side knew it, and then the
+			// deadline spoils the connection: do not reuse it. HTTP/2 sets
+			// deadlines per request and needs nothing.
+			retire := func(interrupted bool) {
+				if interrupted && r.ProtoMajor == 1 {
+					w.Header().Set("Connection", "close")
+				}
+			}
+			finish := func(interrupted bool) {
+				<-received
+				retire(interrupted)
+				g.finishClientStream(w, r, rt, stream, resp, final)
+			}
 			for {
 				req := Request(new(In))
 				more, err := next(req)
@@ -258,10 +283,9 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 					err = bindRequest(req, &bare, params, rt.rule)
 				}
 				if err != nil {
-					select {
-					case <-received: // The server ended the call; its outcome stands.
-						g.finishClientStream(w, r, rt, stream, resp, final)
-					default:
+					if endUpload() {
+						finish(true) // The server ended the call; its outcome stands.
+					} else {
 						g.WriteError(w, r, err)
 					}
 					return
@@ -273,16 +297,14 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 					if errors.Is(err, io.EOF) {
 						break // The server ended the call; RecvMsg has its status.
 					}
+					retire(endUpload())
 					g.WriteError(w, r, rpc.Upstream(err, nil))
 					return
 				}
 			}
-			mu.Lock()
-			uploading = false
-			mu.Unlock()
+			ended := endUpload()
 			_ = stream.CloseSend()
-			<-received
-			g.finishClientStream(w, r, rt, stream, resp, final)
+			finish(ended)
 		})
 }
 
