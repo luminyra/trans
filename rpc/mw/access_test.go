@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protowire"
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -26,15 +25,15 @@ var accessFixtureID atomic.Uint64
 func registerAccessFixture(t *testing.T, methods map[string]*descriptorpb.MethodOptions) string {
 	t.Helper()
 	name := fmt.Sprintf("mwaccessfixture%d", accessFixtureID.Add(1))
-	service := &descriptorpb.ServiceDescriptorProto{Name: proto.String("Service")}
+	service := &descriptorpb.ServiceDescriptorProto{Name: new("Service")}
 	for method, opts := range methods {
 		service.Method = append(service.Method, &descriptorpb.MethodDescriptorProto{
-			Name: proto.String(method), Options: opts,
-			InputType: proto.String(".google.protobuf.Empty"), OutputType: proto.String(".google.protobuf.Empty"),
+			Name: new(method), Options: opts,
+			InputType: new(".google.protobuf.Empty"), OutputType: new(".google.protobuf.Empty"),
 		})
 	}
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Name: proto.String(name + ".proto"), Package: proto.String(name), Syntax: proto.String("proto3"),
+		Name: new(name + ".proto"), Package: new(name), Syntax: new("proto3"),
 		Dependency: []string{emptypb.File_google_protobuf_empty_proto.Path()},
 		Service:    []*descriptorpb.ServiceDescriptorProto{service},
 	}, protoregistry.GlobalFiles)

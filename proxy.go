@@ -3,6 +3,7 @@ package trans
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -48,8 +49,8 @@ func clientIP(r *http.Request, trusted []netip.Prefix) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(hops) - 1; i >= 0; i-- {
-		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+	for _, value := range slices.Backward(hops) {
+		hop, err := netip.ParseAddr(strings.TrimSpace(value))
 		if err != nil {
 			break // A garbled list: keep the last address known to be real.
 		}
