@@ -88,6 +88,16 @@ names the module it affects when that is not the root module.
 - Path fields are checked with `route.CheckPathField`, as `rest` checks them at registration: well-known value types such as `google.protobuf.Timestamp` are now accepted, and the errors name the rule.
 - **Breaking:** generated `Register<Service>Trans` functions report a nil implementation as `rest: nil implementation for <service>` instead of `trans: ...`. Regenerate committed code.
 
+### Planned for ws
+
+- **Breaking:** the default origin check compares only the host and port of `Origin` with the request's, no longer the scheme, so an `https://` page reaches a server behind a proxy that terminates TLS. Previously such same-host browsers got 403. An `Origin` whose scheme is neither `http` nor `https` is still rejected.
+- **Breaking:** a frame whose payload length is not minimally encoded, or a control frame that uses an extended length, fails the connection with 1002, as RFC 6455 section 5.2 requires. This applies to `Conn` on both sides. Previously such frames were accepted.
+- Fixed: a panic in `open` or in a `Stream`'s `Send`, `Recv`, `CloseSend` or `Binary` crashed the process, since they run on goroutines that HTTP middleware cannot recover. The session now closes with 1011, and `Server.Logger` records the panic with its stack.
+- `Server.Logger` records sessions that end with a code other than 1000, 1001 or the client's own close: with level Error and the cause for 1011, and with level Info for the codes caused by the client, such as 1002, 1008 or 1009. Previously the cause of a failed session was not recorded.
+- Messages a client sends while `open` runs wait for the stream to open without `QueueWait`, so a client that sends a burst right after connecting is no longer closed with 1013.
+- When the peer closes or resets the TCP connection without a close frame, the stream's context is canceled with an internal cause instead of `io.EOF`, so upstream does not mistake it for a normal end, and the session is not logged as failed.
+- After the upgrade, the session reads from the connection directly instead of through the hijacked reader, so a peer that goes away no longer cancels the request context before the session records why it ended.
+
 ### Planned for sse
 
 - With a nil `onError`, an error before the response starts that has an `HTTPStatus() int` method returning a 4xx or 5xx status responds with that status and the matching code, a subscription canceled by `Shutdown` or by the client before it started with 503, and other errors with 500. `Server.Logger` records the errors that respond with a 5xx status. Previously every such error was an unlogged 500.

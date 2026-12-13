@@ -410,6 +410,22 @@ func (c *Conn) readHeader() (frameHeader, error) {
 	}
 	h.fin, h.op = b[0]&0x80 != 0, b[0]&0x0f
 	h.masked, h.length = b[1]&0x80 != 0, int64(b[1]&0x7f)
+	switch h.op {
+	case opContinuation, opText, opBinary:
+	case opClose, opPing, opPong:
+		if !h.fin {
+			return h, protocolError("fragmented control frame")
+		}
+		// A control frame states its length in the first byte (RFC 6455
+		// section 5.5), so the extended lengths are not allowed.
+		if h.length > maxControlPayload {
+			return h, protocolError("control frame longer than 125 bytes")
+		}
+	default:
+		return h, protocolError(fmt.Sprintf("unknown opcode %d", h.op))
+	}
+	// RFC 6455 section 5.2 requires the minimal number of bytes for the
+	// payload length.
 	switch h.length {
 	case 126:
 		ext := c.header[2:4]
@@ -417,6 +433,9 @@ func (c *Conn) readHeader() (frameHeader, error) {
 			return h, err
 		}
 		h.length = int64(binary.BigEndian.Uint16(ext))
+		if h.length <= maxControlPayload {
+			return h, protocolError("payload length not minimally encoded")
+		}
 	case 127:
 		ext := c.header[2:10]
 		if err := c.readFull(ext); err != nil {
@@ -426,24 +445,15 @@ func (c *Conn) readHeader() (frameHeader, error) {
 		if n>>63 != 0 {
 			return h, protocolError("payload length has the most significant bit set")
 		}
+		if n <= 0xffff {
+			return h, protocolError("payload length not minimally encoded")
+		}
 		h.length = int64(n)
 	}
 	if h.masked {
 		if err := c.readFull(h.key[:]); err != nil {
 			return h, err
 		}
-	}
-	switch h.op {
-	case opContinuation, opText, opBinary:
-	case opClose, opPing, opPong:
-		if !h.fin {
-			return h, protocolError("fragmented control frame")
-		}
-		if h.length > maxControlPayload {
-			return h, protocolError("control frame longer than 125 bytes")
-		}
-	default:
-		return h, protocolError(fmt.Sprintf("unknown opcode %d", h.op))
 	}
 	switch {
 	case c.client && h.masked:

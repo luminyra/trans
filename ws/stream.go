@@ -3,8 +3,11 @@ package ws
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -20,6 +23,10 @@ var (
 	errText           = errors.New("expected a binary message")
 	errBusy           = errors.New("upstream cannot accept more messages")
 	errAfterHalfClose = errors.New("data after half-close")
+	// errPeerGone ends a session whose peer closed or reset the connection
+	// without a close frame, so that upstream does not mistake it for the
+	// normal end of a stream (io.EOF).
+	errPeerGone = errors.New("peer closed the connection without a close frame")
 )
 
 // Stream exchanges messages with the upstream and supports half-closing its
@@ -49,6 +56,25 @@ type CloseCoder interface {
 	WebSocketCloseCode() int
 }
 
+// panicError is a panic in a Stream callback. It fails the session with 1011.
+type panicError struct {
+	value any
+	stack []byte
+}
+
+func (e *panicError) Error() string { return fmt.Sprintf("websocket stream panic: %v", e.value) }
+
+// guard runs a Stream callback and turns a panic into an error, since the
+// callbacks run on goroutines that no HTTP middleware can recover.
+func guard(f func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = &panicError{value: v, stack: debug.Stack()}
+		}
+	}()
+	return f()
+}
+
 // isBinary reports whether stream exchanges binary messages.
 func isBinary(stream Stream) bool {
 	b, ok := stream.(BinaryStream)
@@ -75,6 +101,9 @@ func (s *Server) bridge(ctx context.Context, cancel context.CancelCauseFunc, con
 	// or disconnect detection indefinitely.
 	input := make(chan frame, 4)
 	readDone := make(chan struct{})
+	// Messages that arrive while open runs wait for it without QueueWait,
+	// so a client that sends right after connecting is not closed with 1013.
+	opened := make(chan struct{})
 	conn.controlTimeout = s.writeTimeout()
 	idle := s.idleTimeout()
 	if idle > 0 {
@@ -83,29 +112,40 @@ func (s *Server) bridge(ctx context.Context, cancel context.CancelCauseFunc, con
 	}
 	go func() {
 		defer close(readDone)
-		cancel(s.read(ctx, conn, input, idle))
+		cancel(s.read(ctx, conn, input, idle, opened))
 	}()
 
 	var workers sync.WaitGroup
 	if interval := s.pingInterval(); interval > 0 {
 		workers.Go(func() { s.ping(ctx, cancel, conn, interval) })
 	}
-	stream, err := open(ctx)
+	var (
+		stream Stream
+		binary bool
+	)
+	err := guard(func() (err error) {
+		if stream, err = open(ctx); err == nil {
+			binary = isBinary(stream)
+		}
+		return err
+	})
+	close(opened)
 	if err != nil {
 		cancel(err)
 	} else {
-		binary := isBinary(stream)
 		workers.Go(func() {
 			// Recv still delivers the final response or status after send EOF.
-			if err := forwardInput(ctx, stream, input, binary); err != nil && !errors.Is(err, io.EOF) {
+			if err := guard(func() error { return forwardInput(ctx, stream, input, binary) }); err != nil && !errors.Is(err, io.EOF) {
 				cancel(err)
 			}
 		})
-		workers.Go(func() { cancel(s.write(ctx, conn, stream.Recv, binary)) })
+		workers.Go(func() { cancel(guard(func() error { return s.write(ctx, conn, stream.Recv, binary) })) })
 	}
 	<-ctx.Done()
 
-	code, reason := closeReason(context.Cause(ctx))
+	cause := context.Cause(ctx)
+	code, reason := closeReason(cause)
+	s.logEnd(ctx, cause, code)
 	deadline := time.Now().Add(min(time.Second, s.writeTimeout()))
 	// A client's close is acknowledged only now, after upstream was canceled.
 	conn.writeClose(code, reason, deadline)
@@ -157,7 +197,26 @@ func (s *Server) ping(ctx context.Context, cancel context.CancelCauseFunc, conn 
 	}
 }
 
-func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle time.Duration) error {
+// logEnd records a session that ended with a close code other than a normal
+// or going-away close or the echo of the client's own close: as an error for
+// 1011, which hides the cause from the client, and at Info level for the
+// codes that blame the client.
+func (s *Server) logEnd(ctx context.Context, cause error, code int) {
+	if _, ok := errors.AsType[clientClose](cause); ok || code == CloseNormal || code == CloseGoingAway {
+		return
+	}
+	level := slog.LevelInfo
+	attrs := []slog.Attr{slog.Int("code", code), slog.Any("error", cause)}
+	if code == CloseInternalError {
+		level = slog.LevelError
+	}
+	if p, ok := errors.AsType[*panicError](cause); ok {
+		attrs = append(attrs, slog.String("stack", string(p.stack)))
+	}
+	s.logger().LogAttrs(ctx, level, "websocket session failed", attrs...)
+}
+
+func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle time.Duration, opened <-chan struct{}) error {
 	wait := s.QueueWait
 	if wait <= 0 {
 		wait = 250 * time.Millisecond
@@ -172,7 +231,16 @@ func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle 
 			return clientClose{code: closed.Code}
 		}
 		if err != nil {
-			return err
+			if failCode(err) != 0 {
+				return err
+			}
+			if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+				return err
+			}
+			if errors.Is(err, io.EOF) {
+				return errPeerGone
+			}
+			return fmt.Errorf("%w: %w", errPeerGone, err)
 		}
 		if ctx.Err() != nil {
 			// During the close handshake, discard remaining data until the
@@ -189,17 +257,26 @@ func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle 
 			return errAfterHalfClose
 		}
 		halfClosed = empty
-		if err := enqueue(ctx, input, frame{data: data, binary: !text, end: empty}, wait); errors.Is(err, errBusy) {
+		if err := enqueue(ctx, input, frame{data: data, binary: !text, end: empty}, wait, opened); errors.Is(err, errBusy) {
 			return err
 		}
 	}
 }
 
-func enqueue(ctx context.Context, input chan<- frame, data frame, wait time.Duration) error {
+// enqueue hands a client message to the sender. A full queue waits for the
+// stream to open, then at most wait.
+func enqueue(ctx context.Context, input chan<- frame, data frame, wait time.Duration, opened <-chan struct{}) error {
 	select {
 	case input <- data:
 		return nil
 	default:
+	}
+	select {
+	case input <- data:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-opened:
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -241,6 +318,8 @@ func closeReason(err error) (int, string) {
 		return closed.code, ""
 	}
 	switch {
+	case errors.Is(err, errPeerGone):
+		return CloseGoingAway, ""
 	case errors.Is(err, errDraining), errors.Is(err, context.Canceled):
 		return CloseGoingAway, "session ending"
 	case errors.Is(err, io.EOF):

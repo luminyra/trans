@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -357,7 +358,12 @@ func TestSameOrigin(t *testing.T) {
 		{nil, "host", false, true},
 		{[]string{"https://HOST"}, "host:443", true, true},
 		{[]string{"https://host:443"}, "host", true, true},
-		{[]string{"http://host"}, "host", true, false},
+		{[]string{"http://host"}, "host", true, true},
+		{[]string{"https://host"}, "host", false, true},
+		{[]string{"https://host"}, "host:80", false, false},
+		{[]string{"https://host:8443"}, "host:8443", false, true},
+		{[]string{"ws://host"}, "host", false, false},
+		{[]string{"https://other"}, "host", false, false},
 		{[]string{"http://host:88"}, "host", false, false},
 		{[]string{"http://host/secret"}, "host", false, false},
 		{[]string{"not a URL", "http://host"}, "host", false, false},
@@ -638,4 +644,153 @@ func TestClientCloseCodeEchoed(t *testing.T) {
 	if got := (clientClose{}).Error(); got != context.Canceled.Error() {
 		t.Fatal(got)
 	}
+}
+
+// syncBuffer collects log output written by session goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// waitForLog waits until logs contain want.
+func waitForLog(t *testing.T, logs *syncBuffer, want string) string {
+	t.Helper()
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if out := logs.String(); strings.Contains(out, want) {
+			return out
+		}
+	}
+	t.Fatalf("log %q not found in %s", want, logs.String())
+	return ""
+}
+
+func TestStreamPanicCloses1011(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open openStream
+	}{
+		{"open", func(context.Context) (Stream, error) { panic("private open panic") }},
+		{"send", func(ctx context.Context) (Stream, error) {
+			return testStream{send: func([]byte) error { panic("private send panic") }, recv: waitForCancel(ctx)}, nil
+		}},
+		{"recv", func(context.Context) (Stream, error) {
+			return testStream{recv: func() ([]byte, error) { panic("private recv panic") }}, nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := new(syncBuffer)
+			s := &Server{Logger: slog.New(slog.NewTextHandler(logs, nil))}
+			c := connect(t, serve(t, s, tc.open), nil)
+			if tc.name == "send" {
+				if err := c.WriteMessage(Text, []byte("boom")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readClose(t, c, CloseInternalError)
+			out := waitForLog(t, logs, "websocket session failed")
+			if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, "private "+tc.name+" panic") ||
+				!strings.Contains(out, "code=1011") || !strings.Contains(out, "runtime/debug.Stack") {
+				t.Fatalf("log = %s", out)
+			}
+		})
+	}
+}
+
+func TestSessionFailureLogged(t *testing.T) {
+	logs := new(syncBuffer)
+	s := &Server{Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	address := serve(t, s, func(context.Context) (Stream, error) {
+		return testStream{recv: func() ([]byte, error) { return nil, errors.New("private db failure") }}, nil
+	})
+	readClose(t, connect(t, address, nil), CloseInternalError)
+	if out := waitForLog(t, logs, "private db failure"); !strings.Contains(out, "level=ERROR") {
+		t.Fatalf("log = %s", out)
+	}
+
+	// A client fault is logged at Info level.
+	logs = new(syncBuffer)
+	s = &Server{Logger: slog.New(slog.NewTextHandler(logs, nil)), MaxMessageBytes: 2}
+	c := connect(t, serve(t, s, idle), nil)
+	if err := c.WriteMessage(Text, []byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	readClose(t, c, CloseMessageTooBig)
+	if out := waitForLog(t, logs, "code=1009"); !strings.Contains(out, "level=INFO") {
+		t.Fatalf("log = %s", out)
+	}
+}
+
+func TestPeerGone(t *testing.T) {
+	logs := new(syncBuffer)
+	s := &Server{Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	cause := make(chan error, 1)
+	address := serve(t, s, func(ctx context.Context) (Stream, error) {
+		context.AfterFunc(ctx, func() { cause <- context.Cause(ctx) })
+		return idle(ctx)
+	})
+	c := connect(t, address, nil)
+	c.Close() // no close frame
+	select {
+	case err := <-cause:
+		if !errors.Is(err, errPeerGone) || errors.Is(err, io.EOF) {
+			t.Fatalf("cause = %#v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("session did not end")
+	}
+	if code, _ := closeReason(fmt.Errorf("%w: %w", errPeerGone, net.ErrClosed)); code != CloseGoingAway {
+		t.Fatalf("close code %d", code)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if strings.Contains(logs.String(), "session failed") {
+		t.Fatalf("a peer that went away was logged: %s", logs.String())
+	}
+}
+
+func TestBurstDuringSlowOpen(t *testing.T) {
+	s := &Server{QueueWait: 10 * time.Millisecond}
+	address := serve(t, s, func(ctx context.Context) (Stream, error) {
+		time.Sleep(200 * time.Millisecond) // dialing upstream
+		events := make(chan []byte, 16)
+		return testStream{
+			send: func(msg []byte) error { events <- msg; return nil },
+			recv: func() ([]byte, error) {
+				select {
+				case msg := <-events:
+					return msg, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			},
+		}, nil
+	})
+	c := connect(t, address, nil)
+	for i := range 8 {
+		if err := c.WriteMessage(Text, fmt.Appendf(nil, "m%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 8 {
+		if _, data, err := c.ReadMessage(); err != nil || string(data) != fmt.Sprintf("m%d", i) {
+			t.Fatalf("message %d = %q, %v", i, data, err)
+		}
+	}
+}
+
+func TestOriginBehindTLSProxy(t *testing.T) {
+	address := serve(t, &Server{}, idle)
+	// The proxy terminated TLS, so the request arrives over plain HTTP.
+	connect(t, address, http.Header{"Origin": {"https" + strings.TrimPrefix(address, "ws")}})
 }

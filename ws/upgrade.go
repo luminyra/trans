@@ -1,9 +1,11 @@
 package ws
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -59,7 +61,15 @@ func upgrade(w http.ResponseWriter, r *http.Request, header http.Header, checkOr
 		return nil, err
 	}
 	// The reader may already hold frames the client sent after its request.
-	return newConn(netConn, rw.Reader, false, limit, header.Get("Sec-Websocket-Protocol")), nil
+	// Read the rest from the connection itself: the hijacked reader still
+	// reports read errors to net/http, which then cancels the request
+	// context before the session can record why it ended.
+	var reader *bufio.Reader
+	if n := rw.Reader.Buffered(); n > 0 {
+		buffered, _ := rw.Reader.Peek(n)
+		reader = bufio.NewReader(io.MultiReader(bytes.NewReader(bytes.Clone(buffered)), netConn))
+	}
+	return newConn(netConn, reader, false, limit, header.Get("Sec-Websocket-Protocol")), nil
 }
 
 // hasToken reports whether a comma-separated header lists token, ignoring case.

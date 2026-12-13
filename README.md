@@ -678,7 +678,7 @@ mux.HandleFunc("GET /v1/orders:status", func(w http.ResponseWriter, r *http.Requ
 })
 ```
 
-Each text message from the browser goes to `Send`; each value from `Recv` goes back as a text message until `Recv` returns an error. An empty message calls `CloseSend`, and a `Send` error wrapping `ws.ErrInvalidMessage` closes the session with 1007. Cross-origin upgrades are rejected unless `ws.Server.CheckOrigin` allows them, and idle sessions are kept open with pings. A rejected handshake goes to the last argument, `onError`, with an error whose `HTTPStatus()` method gives the status; `nil` writes problem details.
+Each text message from the browser goes to `Send`; each value from `Recv` goes back as a text message until `Recv` returns an error. An empty message calls `CloseSend`, and a `Send` error wrapping `ws.ErrInvalidMessage` closes the session with 1007. Other errors, and panics in the stream's methods, close it with 1011 and are logged with `ws.Server.Logger`. Upgrades from another host are rejected unless `ws.Server.CheckOrigin` allows them; the default compares the `Origin` host and port with the request's and ignores the scheme, so it works behind a proxy that terminates TLS. Idle sessions are kept open with pings. A rejected handshake goes to the last argument, `onError`, with an error whose `HTTPStatus()` method gives the status; `nil` writes problem details.
 
 Shut both down with `Shutdown(ctx)` before stopping the HTTP server. To
 correlate logs with traces on these routes, wrap the router with

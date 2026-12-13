@@ -33,12 +33,17 @@ var errDraining = errors.New("server is draining")
 // single instance across routes. A Server must not be copied after first use.
 type Server struct {
 	// Logger records successful upgrades with the HTTP status and request
-	// context, so a trace-aware handler can attach trace and span IDs.
-	// A nil value uses slog.Default.
+	// context, so a trace-aware handler can attach trace and span IDs. It
+	// also records sessions that fail: with level Error and the cause for
+	// close code 1011, including the stack of a panic in a Stream callback,
+	// and with level Info for the codes caused by the client, such as 1002
+	// or 1009. A nil value uses slog.Default.
 	Logger *slog.Logger
-	// CheckOrigin authorizes the Origin header. The default accepts same-origin
-	// browsers and non-browser clients that omit Origin. Behind a TLS-terminating
-	// proxy, supply a policy that recognizes the configured public origin.
+	// CheckOrigin authorizes the Origin header. The default accepts
+	// non-browser clients that omit Origin and browsers whose http or https
+	// Origin names the request's host and port, whatever the scheme, so it
+	// also works behind a proxy that terminates TLS. Supply a policy when the
+	// proxy rewrites the Host header or other origins may connect.
 	CheckOrigin func(*http.Request) bool
 	// MaxMessageBytes limits both inbound and outbound messages. Default 1 MiB.
 	MaxMessageBytes int64
@@ -117,11 +122,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, open func(context
 	current.conn = conn
 	forcing := s.forcing
 	s.mu.Unlock()
-	logger := s.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger.LogAttrs(ctx, slog.LevelInfo, "websocket upgrade",
+	s.logger().LogAttrs(ctx, slog.LevelInfo, "websocket upgrade",
 		slog.GroupAttrs("request", slog.String("path", r.URL.Path)),
 		slog.GroupAttrs("response", slog.Int("status", http.StatusSwitchingProtocols)))
 	if forcing {
@@ -171,31 +172,59 @@ func problemCode(status int) string {
 }
 
 func sameOrigin(r *http.Request) bool {
+	origin, ok := requestOrigin(r)
+	if !ok || origin == nil {
+		return ok
+	}
+	// The scheme is not compared: behind a proxy that terminates TLS the
+	// request arrives over plain HTTP from an https origin.
+	return origin.matches(&url.URL{Host: r.Host}, origin.defaultPort)
+}
+
+// origin is a parsed http or https origin.
+type origin struct {
+	url         *url.URL
+	defaultPort string // of its scheme
+}
+
+// requestOrigin parses r's Origin header. It returns nil and true when the
+// header is absent, and false when it is repeated or not an http or https
+// origin.
+func requestOrigin(r *http.Request) (*origin, bool) {
 	values := r.Header.Values("Origin")
-	if len(values) == 0 {
-		return true
+	switch len(values) {
+	case 0:
+		return nil, true
+	case 1:
+		return parseOrigin(values[0])
 	}
-	if len(values) != 1 {
-		return false
+	return nil, false
+}
+
+func parseOrigin(value string) (*origin, bool) {
+	u, err := url.Parse(value)
+	if err != nil || u.User != nil || u.Host == "" || u.Opaque != "" ||
+		u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
 	}
-	origin, err := url.Parse(values[0])
-	if err != nil || origin.User != nil || origin.Host == "" || origin.Opaque != "" ||
-		origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" {
-		return false
+	port := map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	if port == "" {
+		return nil, false
 	}
-	scheme, port := "http", "80"
-	if r.TLS != nil {
-		scheme, port = "https", "443"
-	}
-	request := url.URL{Host: r.Host}
-	effectivePort := func(u *url.URL) string {
+	return &origin{url: u, defaultPort: port}, true
+}
+
+// matches reports whether o names the host and port of target, a missing
+// port meaning o's default port in o and otherDefault in target.
+func (o *origin) matches(target *url.URL, otherDefault string) bool {
+	effective := func(u *url.URL, fallback string) string {
 		if p := u.Port(); p != "" {
 			return p
 		}
-		return port
+		return fallback
 	}
-	return origin.Scheme == scheme && strings.EqualFold(origin.Hostname(), request.Hostname()) &&
-		effectivePort(origin) == effectivePort(&request)
+	return strings.EqualFold(o.url.Hostname(), target.Hostname()) &&
+		effective(o.url, o.defaultPort) == effective(target, otherDefault)
 }
 
 func (s *Server) admit(current *session) bool {
@@ -256,6 +285,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 		return ctx.Err()
 	}
+}
+
+func (s *Server) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
 }
 
 func (s *Server) writeTimeout() time.Duration {
