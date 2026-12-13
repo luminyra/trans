@@ -9,7 +9,9 @@ import (
 // middleware response fields, while keeping framing and WS negotiation with
 // upgrade and excluding any fields nominated by Connection. A
 // Sec-WebSocket-Protocol the caller chose is kept when the client offered it.
-func handshakeHeaders(source http.Header, r *http.Request) http.Header {
+// Otherwise the first of supported that the client offered is selected, as
+// RFC 6455 section 4.2.2 allows; with no match the header is left out.
+func handshakeHeaders(source http.Header, r *http.Request, supported []string) http.Header {
 	headers := make(http.Header)
 	for name, values := range source {
 		if !validHeaderName(name) {
@@ -38,16 +40,31 @@ func handshakeHeaders(source http.Header, r *http.Request) http.Header {
 		}
 	}
 	if chosen := source.Values("Sec-Websocket-Protocol"); len(chosen) == 1 && validHeaderName(chosen[0]) {
-		for _, value := range r.Header.Values("Sec-Websocket-Protocol") {
-			for offer := range strings.SplitSeq(value, ",") {
-				if strings.TrimSpace(offer) == chosen[0] {
-					headers.Set("Sec-Websocket-Protocol", chosen[0])
-					return headers
-				}
-			}
+		if offered(r, chosen[0]) {
+			headers.Set("Sec-Websocket-Protocol", chosen[0])
+		}
+		return headers
+	}
+	for _, name := range supported {
+		if validHeaderName(name) && offered(r, name) {
+			headers.Set("Sec-Websocket-Protocol", name)
+			break
 		}
 	}
 	return headers
+}
+
+// offered reports whether the client lists the subprotocol name in its
+// Sec-WebSocket-Protocol headers. Subprotocol names are case-sensitive.
+func offered(r *http.Request, name string) bool {
+	for _, value := range r.Header.Values("Sec-Websocket-Protocol") {
+		for offer := range strings.SplitSeq(value, ",") {
+			if strings.TrimSpace(offer) == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validHeaderName(name string) bool {

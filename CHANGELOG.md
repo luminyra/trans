@@ -97,6 +97,12 @@ names the module it affects when that is not the root module.
 - Messages a client sends while `open` runs wait for the stream to open without `QueueWait`, so a client that sends a burst right after connecting is no longer closed with 1013.
 - When the peer closes or resets the TCP connection without a close frame, the stream's context is canceled with an internal cause instead of `io.EOF`, so upstream does not mistake it for a normal end, and the session is not logged as failed.
 - After the upgrade, the session reads from the connection directly instead of through the hijacked reader, so a peer that goes away no longer cancels the request context before the session records why it ended.
+- A `ws.CloseCoder` error from `open`, `Send` or `Recv` closes the session with its code when that is 1007, 1008, 1011, 1013 or an application code from 4000 to 4999. Previously only 1007 was honored and other codes closed with 1011.
+- Added `Server.Upgrade`, which completes the handshake and returns the `*Conn` to a handler that exchanges messages itself. It applies the server's origin check, subprotocol selection, message limit, write timeout and pings, answers close frames, and counts as a session until closed: `Drain` sends it a going-away close and `Shutdown` closes it when its context expires. A rejected handshake has its problem details written and returns an error with an `HTTPStatus()` method.
+- Added `Server.NoHalfClose`. When set, `Serve` passes an empty text message to `Send` like any other message instead of calling `CloseSend`. The default is unchanged.
+- Added `Server.Subprotocols` and `Subprotocol(ctx)`. The handshake selects the first listed subprotocol that the client offers, and sends no `Sec-WebSocket-Protocol` header when none matches (RFC 6455 section 4.2.2). A `Sec-WebSocket-Protocol` response header set before `Serve` still takes precedence when the client offered it. `Serve`'s open callback reads the selection with `Subprotocol(ctx)`; after `Upgrade`, `Conn.Subprotocol` returns it.
+- Added `CloseReasoner`, a `CloseCoder` with a `WebSocketCloseReason() string` method that sets the close frame's reason for an accepted code. A reason longer than 123 bytes is cut at a UTF-8 character boundary; one that is not valid UTF-8 keeps the generic reason.
+- Added `AllowOrigins`, a `CheckOrigin` policy for a list of origins that compares host and port as the default policy does.
 
 ### Planned for sse
 

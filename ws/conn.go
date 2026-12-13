@@ -94,13 +94,20 @@ func (e protocolError) Error() string { return "websocket: protocol error: " + s
 // time; the write methods may be called concurrently with each other and
 // with ReadMessage, and send whole frames one after another.
 //
-// ReadMessage answers pings. A client Conn also answers a close frame with
-// the same code and, before returning a protocol error, sends the matching
-// close code (1002, 1007 or 1009).
+// ReadMessage answers pings. A client Conn, and a server Conn from
+// [Server.Upgrade], also answer a close frame with the same code and,
+// before returning a protocol error, send the matching close code (1002,
+// 1007 or 1009).
 type Conn struct {
-	conn        net.Conn
-	r           *bufio.Reader
-	client      bool // masks what it sends and rejects masked frames
+	conn   net.Conn
+	r      *bufio.Reader
+	client bool // masks what it sends and rejects masked frames
+	// autoReply answers a close frame and fails the connection with a close
+	// frame before a read error returns: always for a client, and for a
+	// server Conn from Server.Upgrade.
+	autoReply bool
+	// onClose runs once when the connection closes.
+	onClose     func()
 	limit       int64
 	subprotocol string
 
@@ -133,7 +140,7 @@ func newConn(conn net.Conn, r *bufio.Reader, client bool, limit int64, subprotoc
 		r = bufio.NewReader(conn)
 	}
 	return &Conn{
-		conn: conn, r: r, client: client, limit: limit, subprotocol: subprotocol,
+		conn: conn, r: r, client: client, autoReply: client, limit: limit, subprotocol: subprotocol,
 		controlTimeout: time.Second,
 		wlock:          make(chan struct{}, 1),
 		closed:         make(chan struct{}),
@@ -172,6 +179,9 @@ func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closed)
 		err = c.conn.Close()
+		if c.onClose != nil {
+			c.onClose()
+		}
 	})
 	return err
 }
@@ -307,7 +317,7 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	kind, data, err := c.readMessage()
 	if err != nil {
 		c.readErr = err
-		if code := failCode(err); c.client && code != 0 {
+		if code := failCode(err); c.autoReply && code != 0 {
 			_ = c.writeClose(code, "", time.Now().Add(c.controlTimeout))
 		}
 	}
@@ -512,7 +522,8 @@ func (c *Conn) answerPing(payload []byte) error {
 	return err
 }
 
-// receiveClose parses a close frame. A client answers it with the same code.
+// receiveClose parses a close frame. A client, or a Conn from
+// Server.Upgrade, answers it with the same code.
 func (c *Conn) receiveClose(payload []byte) error {
 	closed := &CloseError{Code: closeNoStatus}
 	switch {
@@ -528,7 +539,7 @@ func (c *Conn) receiveClose(payload []byte) error {
 		}
 		closed.Reason = string(payload[2:])
 	}
-	if c.client {
+	if c.autoReply {
 		_ = c.writeClose(closed.Code, "", time.Now().Add(c.controlTimeout))
 	}
 	return closed

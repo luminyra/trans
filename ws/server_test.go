@@ -244,6 +244,11 @@ func TestWireErrors(t *testing.T) {
 		{"bad proto", Text, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", invalidMessage{1007})},
 		{"invalid message", Text, []byte("?"), 0, 1007, fmt.Errorf("decode: %w", ErrInvalidMessage)},
 		{"unsafe code", Text, []byte("?"), 0, 1011, invalidMessage{3999}},
+		{"policy code", Text, []byte("?"), 0, 1008, invalidMessage{1008}},
+		{"busy code", Text, []byte("?"), 0, 1013, invalidMessage{1013}},
+		{"internal code", Text, []byte("?"), 0, 1011, invalidMessage{1011}},
+		{"application code", Text, []byte("?"), 0, 4401, invalidMessage{4401}},
+		{"reserved code", Text, []byte("?"), 0, 1011, invalidMessage{1005}},
 		{"input too large", Text, []byte("abc"), 2, 1009, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

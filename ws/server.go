@@ -6,7 +6,8 @@
 // messages go to Send, Recv results go back to the client, and an empty
 // client message half-closes the stream. The server bounds message sizes and
 // the inbound queue, checks the origin, keeps idle sessions open with pings
-// and drains sessions on [Server.Shutdown].
+// and drains sessions on [Server.Shutdown]. [Server.Upgrade] instead returns
+// the [Conn] to a handler that exchanges messages itself.
 //
 // [Dialer] opens client connections for tests and Go programs. The package
 // implements RFC 6455 with the standard library only. It negotiates no
@@ -19,8 +20,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +65,18 @@ type Server struct {
 	// QueueWait bounds how long a full inbound queue may wait for the gRPC
 	// sender to make room. A non-positive value uses 250 milliseconds.
 	QueueWait time.Duration
+	// Subprotocols lists the subprotocols the server supports, in order of
+	// preference. The handshake selects the first one the client offers in
+	// Sec-WebSocket-Protocol and answers without the header when none
+	// matches, as RFC 6455 section 4.2.2 requires. A Sec-WebSocket-Protocol
+	// response header set before Serve or Upgrade takes precedence when the
+	// client offered it. The open callback reads the selection with
+	// [Subprotocol]; [Conn.Subprotocol] returns it after Upgrade.
+	Subprotocols []string
+	// NoHalfClose makes Serve pass an empty text message to Send like any
+	// other message, so a client can send one, for example as a heartbeat.
+	// By default an empty text message calls CloseSend instead.
+	NoHalfClose bool
 
 	mu       sync.Mutex
 	sessions map[*session]struct{}
@@ -75,13 +90,26 @@ type session struct {
 	conn   *Conn // guarded by Server.mu
 }
 
+type subprotocolKey struct{}
+
+// Subprotocol returns the subprotocol that the handshake selected, for the
+// context that [Server.Serve] passes to its open callback, or "".
+func Subprotocol(ctx context.Context) string {
+	name, _ := ctx.Value(subprotocolKey{}).(string)
+	return name
+}
+
 // Serve upgrades r and opens one upstream stream. Send and Recv run concurrently,
 // each in just one direction. All stream operations must return when the
 // supplied context is canceled. A Recv result of io.EOF closes normally.
-// An empty client text message calls CloseSend once to half-close upstream input.
+// An empty client text message calls CloseSend once to half-close upstream
+// input, unless NoHalfClose is set.
 // Responses continue until Recv ends. Further client data closes with code 1008.
-// A Send error that is ErrInvalidMessage, or a [CloseCoder] with code 1007,
-// closes with 1007. Other callback errors close with a generic reason.
+// A Send error that is ErrInvalidMessage closes with 1007, and an error that
+// is a [CloseCoder] with one of the codes it lists closes with that code.
+// Other callback errors, and a panic in a callback, close with 1011 and a
+// generic reason. Messages that arrive while open runs wait for it; QueueWait
+// applies once the stream is open.
 //
 // Authenticate requests with HTTP middleware in front of Serve, as for any
 // other route. A rejected handshake (403, 503 or a malformed upgrade) is
@@ -104,11 +132,7 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, open func(context
 	}
 	defer s.release(current)
 
-	policy := s.CheckOrigin
-	if policy == nil {
-		policy = sameOrigin
-	}
-	conn, err := upgrade(w, r, handshakeHeaders(w.Header(), r), policy, s.writeTimeout(), s.messageLimit())
+	conn, err := s.upgrade(w, r)
 	if status, ok := errors.AsType[statusError](err); ok {
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		reject(w, int(status))
@@ -128,7 +152,94 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, open func(context
 	if forcing {
 		return
 	}
-	s.bridge(ctx, cancel, conn, open)
+	s.bridge(context.WithValue(ctx, subprotocolKey{}, conn.Subprotocol()), cancel, conn, open)
+}
+
+// upgrade completes the handshake with the server's settings.
+func (s *Server) upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
+	policy := s.CheckOrigin
+	if policy == nil {
+		policy = sameOrigin
+	}
+	return upgrade(w, r, handshakeHeaders(w.Header(), r, s.Subprotocols), policy, s.writeTimeout(), s.messageLimit())
+}
+
+// Upgrade completes the handshake for r and returns the connection, for
+// handlers that exchange messages themselves instead of through a [Stream].
+// It applies the same origin check, subprotocol selection, message limit
+// and write timeout as Serve, and sends pings every PingInterval. The
+// connection answers close frames, and counts as a session until it is
+// closed: Drain sends it a going-away close frame, and Shutdown waits for
+// it and closes it when its context expires. Close the connection when
+// done, also after reading the peer's *CloseError. ReadTimeout does not
+// apply; use [Conn.SetReadDeadline].
+//
+// When the handshake is rejected (403, 503 or a malformed upgrade), Upgrade
+// has written RFC 9457 problem details and returns an error with an
+// HTTPStatus() int method. Any other error means that the connection was
+// taken over and is closed.
+func (s *Server) Upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) {
+	current := &session{}
+	current.cancel = func(error) {
+		// Drain, which holds s.mu: ask the peer to close; the caller's
+		// reads see its reply.
+		if c := current.conn; c != nil {
+			go c.writeClose(CloseGoingAway, "server shutting down", time.Now().Add(s.writeTimeout()))
+		}
+	}
+	if !s.admit(current) {
+		writeProblem(w, http.StatusServiceUnavailable)
+		return nil, statusError(http.StatusServiceUnavailable)
+	}
+	conn, err := s.upgrade(w, r)
+	if status, ok := errors.AsType[statusError](err); ok {
+		s.release(current)
+		w.Header().Set("Sec-WebSocket-Version", "13")
+		writeProblem(w, int(status))
+		return nil, err
+	}
+	if err != nil {
+		s.release(current)
+		return nil, err
+	}
+	conn.autoReply = true
+	conn.controlTimeout = s.writeTimeout()
+	conn.onClose = func() { s.release(current) }
+	s.mu.Lock()
+	current.conn = conn
+	forcing, draining := s.forcing, s.draining
+	s.mu.Unlock()
+	if forcing {
+		conn.Close()
+		return nil, net.ErrClosed
+	}
+	if draining {
+		// Drain ran during the handshake, before the connection was known.
+		current.cancel(errDraining)
+	}
+	s.logger().LogAttrs(r.Context(), slog.LevelInfo, "websocket upgrade",
+		slog.GroupAttrs("request", slog.String("path", r.URL.Path)),
+		slog.GroupAttrs("response", slog.Int("status", http.StatusSwitchingProtocols)))
+	if interval := s.pingInterval(); interval > 0 {
+		go s.keepAlive(conn, interval)
+	}
+	return conn, nil
+}
+
+// keepAlive pings an upgraded connection until it closes or a ping fails.
+func (s *Server) keepAlive(conn *Conn, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-conn.closed:
+			return
+		case <-ticker.C:
+			if err := conn.writeFrame(opPing, nil, time.Now().Add(s.writeTimeout())); err != nil {
+				return
+			}
+		}
+	}
 }
 
 // statusError is a rejected handshake with an HTTP status.
@@ -179,6 +290,35 @@ func sameOrigin(r *http.Request) bool {
 	// The scheme is not compared: behind a proxy that terminates TLS the
 	// request arrives over plain HTTP from an https origin.
 	return origin.matches(&url.URL{Host: r.Host}, origin.defaultPort)
+}
+
+// AllowOrigins returns a CheckOrigin policy that accepts browsers whose
+// Origin is one of origins, given as "https://app.example.com" or
+// "http://localhost:3000", and non-browser clients that send no Origin. It
+// compares as the default policy does: the host ignoring case and the port,
+// a missing port meaning the default port of the scheme, but not the
+// scheme itself. It panics if an origin is not of that form.
+func AllowOrigins(origins ...string) func(*http.Request) bool {
+	allowed := make([]*origin, 0, len(origins))
+	for _, value := range origins {
+		o, ok := parseOrigin(value)
+		if !ok {
+			panic("ws: invalid origin " + strconv.Quote(value))
+		}
+		allowed = append(allowed, o)
+	}
+	return func(r *http.Request) bool {
+		got, ok := requestOrigin(r)
+		if !ok || got == nil {
+			return ok
+		}
+		for _, want := range allowed {
+			if got.matches(want.url, want.defaultPort) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // origin is a parsed http or https origin.
@@ -276,12 +416,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		s.forcing = true
+		var conns []*Conn
 		for session := range s.sessions {
 			if session.conn != nil {
-				session.conn.Close()
+				conns = append(conns, session.conn)
 			}
+		}
+		s.mu.Unlock()
+		// Close outside the lock: a connection from Upgrade releases its
+		// session as it closes.
+		for _, conn := range conns {
+			conn.Close()
 		}
 		return ctx.Err()
 	}

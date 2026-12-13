@@ -49,11 +49,26 @@ type BinaryStream interface {
 }
 
 // CloseCoder is an error that names the WebSocket close code for the
-// session. A Send error whose code is 1007 closes the session with 1007,
-// like [ErrInvalidMessage].
+// session. When open, Send or Recv returns one, the session closes with its
+// code if that is 1007 (invalid payload, like [ErrInvalidMessage]), 1008
+// (policy violation), 1011 (internal error), 1013 (try again later) or an
+// application code from 4000 to 4999. The close frame carries a generic
+// reason for the registered codes and none for application codes, unless
+// the error is a [CloseReasoner]. Other codes close with 1011.
 type CloseCoder interface {
 	error
 	WebSocketCloseCode() int
+}
+
+// CloseReasoner is a [CloseCoder] that also gives the reason of the close
+// frame. The client sees the reason, so keep it free of internal details.
+// A close frame has room for 123 bytes of reason, so a longer one is cut at
+// the last whole UTF-8 character that fits; a reason that is not valid
+// UTF-8 is replaced by the generic one. The reason is used only with a code
+// that CloseCoder accepts.
+type CloseReasoner interface {
+	CloseCoder
+	WebSocketCloseReason() string
 }
 
 // panicError is a panic in a Stream callback. It fails the session with 1011.
@@ -249,7 +264,7 @@ func (s *Server) read(ctx context.Context, conn *Conn, input chan<- frame, idle 
 		}
 		// Conn has checked that text is valid UTF-8.
 		text := kind == Text
-		empty := text && len(data) == 0 // the half-close signal
+		empty := text && len(data) == 0 && !s.NoHalfClose // the half-close signal
 		switch {
 		case halfClosed && empty:
 			continue
@@ -342,8 +357,38 @@ func closeReason(err error) (int, string) {
 	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
 		return CloseGoingAway, "idle timeout"
 	}
-	if coded, ok := errors.AsType[CloseCoder](err); ok && coded.WebSocketCloseCode() == CloseInvalidPayload {
-		return CloseInvalidPayload, "invalid message"
+	if coded, ok := errors.AsType[CloseCoder](err); ok {
+		code, reason := coded.WebSocketCloseCode(), ""
+		switch {
+		case code == CloseInvalidPayload:
+			reason = "invalid message"
+		case code == ClosePolicyViolation:
+			reason = "policy violation"
+		case code == CloseTryAgainLater:
+			reason = "try again later"
+		case code == CloseInternalError:
+			reason = "stream failed"
+		case code >= 4000 && code <= 4999:
+		default:
+			return CloseInternalError, "stream failed"
+		}
+		if r, ok := coded.(CloseReasoner); ok {
+			if custom := r.WebSocketCloseReason(); custom != "" && utf8.ValidString(custom) {
+				reason = truncateUTF8(custom, maxControlPayload-2)
+			}
+		}
+		return code, reason
 	}
 	return CloseInternalError, "stream failed"
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
