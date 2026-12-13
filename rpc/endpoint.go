@@ -5,14 +5,17 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 
-	"github.com/luminyra/trans/internal/mount"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-type mountState = mount.State
+// ClaimMount reports whether this is the first claim on e, and records it.
+// It exists for github.com/luminyra/trans/rest, whose Mount uses it so that
+// one endpoint serves at most one gateway; applications do not call it.
+func (e *Endpoint) ClaimMount() bool { return e.mounted.CompareAndSwap(false, true) }
 
 // Endpoint owns a TCP listener, the gRPC server and the aggregate health service.
 // Create one per listener and register services before Start.
@@ -22,7 +25,7 @@ type mountState = mount.State
 // Shutdown and Close methods match github.com/luminyra/srv's Endpoint, so an
 // srv app can run it directly.
 type Endpoint struct {
-	mountState
+	mounted      atomic.Bool
 	server       *grpc.Server
 	opts         Options
 	health       *health.Server
@@ -99,7 +102,7 @@ func (e *Endpoint) Start(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stopped || e.listener != nil {
-		return errors.New("trans: gRPC endpoint already started or stopped")
+		return errors.New("rpc: gRPC endpoint already started or stopped")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -151,7 +154,7 @@ func (e *Endpoint) Wait() error {
 	done := e.serveDone
 	e.mu.Unlock()
 	if done == nil {
-		return errors.New("trans: gRPC endpoint has not started")
+		return errors.New("rpc: gRPC endpoint has not started")
 	}
 	<-done
 	return e.serveErr

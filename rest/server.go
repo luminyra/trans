@@ -211,7 +211,7 @@ func (s *Server) Start(ctx context.Context) error {
 // Wait closes the other and returns the failure.
 func (s *Server) Wait() error {
 	if s.HTTPAddr() == nil {
-		return errors.New("trans: server has not started")
+		return errors.New("rest: server has not started")
 	}
 	grpcDone := make(chan error, 1)
 	go func() { grpcDone <- s.endpoint.Wait() }()

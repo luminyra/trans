@@ -57,7 +57,7 @@ func Dial(target string, opts ClientOptions) (*grpc.ClientConn, error) {
 	if strings.HasPrefix(target, "disc:") {
 		service, ok := strings.CutPrefix(target, "disc:///")
 		if !ok || service == "" || strings.ContainsAny(service, "/?#") || opts.Discoverer == nil {
-			return nil, errors.New("trans: disc:///service requires a service name and a discoverer")
+			return nil, errors.New("rpc: disc:///service requires a service name and a discoverer")
 		}
 		options = append(options, grpc.WithResolvers(directoryBuilder{opts.Discoverer}))
 	}

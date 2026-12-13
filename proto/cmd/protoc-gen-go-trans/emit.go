@@ -17,7 +17,7 @@ func emitService(g *protogen.GeneratedFile, service *protogen.Service, bindings 
 	g.P()
 	g.P("// ", fn, " registers ", service.Desc.FullName(), " and its declared HTTP bindings.")
 	g.P("func ", fn, "(gw *", restPkg.Ident("Gateway"), ", impl ", service.GoName, "Server) error {")
-	g.P("if impl == nil { return ", errorsPkg.Ident("New"), "(", strconv.Quote("trans: nil implementation for "+string(service.Desc.FullName())), ") }")
+	g.P("if impl == nil { return ", errorsPkg.Ident("New"), "(", strconv.Quote("rest: nil implementation for "+string(service.Desc.FullName())), ") }")
 	if len(bindings) > 0 {
 		g.P("client := New", service.GoName, "Client(gw.Conn())")
 	}

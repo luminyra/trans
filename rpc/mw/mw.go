@@ -24,7 +24,7 @@ type Client struct {
 	Stream grpc.StreamClientInterceptor
 }
 
-// ServerChain expands middleware in outermost-first order for trans.Options.
+// ServerChain expands middleware in outermost-first order for rpc.Options.
 func ServerChain(s ...Server) ([]grpc.UnaryServerInterceptor, []grpc.StreamServerInterceptor) {
 	var unary []grpc.UnaryServerInterceptor
 	var stream []grpc.StreamServerInterceptor
@@ -39,7 +39,7 @@ func ServerChain(s ...Server) ([]grpc.UnaryServerInterceptor, []grpc.StreamServe
 	return unary, stream
 }
 
-// ClientChain expands middleware in outermost-first order for trans.ClientOptions.
+// ClientChain expands middleware in outermost-first order for rpc.ClientOptions.
 func ClientChain(c ...Client) ([]grpc.UnaryClientInterceptor, []grpc.StreamClientInterceptor) {
 	var unary []grpc.UnaryClientInterceptor
 	var stream []grpc.StreamClientInterceptor

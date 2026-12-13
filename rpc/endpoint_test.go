@@ -187,3 +187,11 @@ func BenchmarkNativeHealthCheck(b *testing.B) {
 		}
 	}
 }
+
+func TestClaimMount(t *testing.T) {
+	first, second := NewEndpoint("127.0.0.1:0", Options{}), NewEndpoint("127.0.0.1:0", Options{})
+	t.Cleanup(func() { _ = first.Close(); _ = second.Close() })
+	if !first.ClaimMount() || first.ClaimMount() || !second.ClaimMount() {
+		t.Fatal("each endpoint allows exactly one claim")
+	}
+}

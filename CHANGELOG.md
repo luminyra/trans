@@ -18,6 +18,7 @@ names the module it affects when that is not the root module.
 - **Breaking:** `Public` reads `Status`, `errs.Public` and `Reason` from the outermost error of the chain that sets each, so a boundary layer overrides what a lower layer set. Previously the innermost value won. A layer that changes the status should also set `errs.Public`.
 - **Breaking:** a valid `Status` other than `OK` takes precedence over the code inferred from a wrapped veto validation error, `http.MaxBytesError`, an error with an `HTTPStatus()` method, or a context error. For example, `errs.Wrap(ctx.Err(), "query", trans.Status(trans.Unavailable))` is now 503, and `errs.Wrap(validationErr, "import row", trans.Status(trans.Internal))` is 500 without field details. `Status(InvalidArgument)` on a validation error keeps the field details. Errors without a `Status`, and errors with a `Problem()` method, are mapped as before. `rpc.Public` and `rpc.HTTPProblem` follow, since they use `Public`.
 - `Domain.Error` creates its error with `errs.Sentinel`, so a package-level declaration records no time or stack trace of the program's start-up; wrap it where it is returned.
+- `internal/mount` is deprecated and kept only for published `rpc` and `rest` releases that import it.
 - Requires an `errs` release with `Key.Outer` and `errs.Sentinel`.
 - `HandlerFunc` logs an error that becomes a 5xx response with `slog.Default` at level Error, with the response status. Previously only errors after the response had started were logged, so a 500 left no trace. Other errors are logged at level Debug.
 - `ReadJSON` reports a value of the wrong type, such as a string for a number field, as a validation error: 400 with a `google.rpc.BadRequest` field violation named after the value's place in the body, as in `items[1].qty must be a number`, without Go type names. Previously the message was "request body is not valid JSON". A failure to read the body now says "request body could not be read". Every returned error keeps the decoder's or reader's error in its chain; previously it was discarded.
@@ -35,7 +36,9 @@ names the module it affects when that is not the root module.
 - Added `mw.MapErrors`, which passes every error a handler returns through one function, so an API translates its domain errors into public ones in one place.
 - Added `mw.Identify`, which passes the Authorization value to a function on every method, public ones included, and returns that function's errors unchanged. Use it when public methods still need to know their caller.
 - `rpc.Public` and `rpc.HTTPProblem` let a valid `trans.Status` win over a native gRPC status, including a status marked by `Dial`, when the layer that sets it is outside the native status in the chain, as `trans.Public` does. The same error then has the same code for gRPC and HTTP clients. A `trans.Status` inside or below the native status still does not replace it.
+- Error messages of `Dial` and `Endpoint` start with `rpc:` instead of `trans:`.
 - **Behavior change:** the validating interceptor treats an error from `Validate` as `trans.ReadJSON` does: a veto validation error, an error with a valid `trans.Status`, a `Problem()` method or a gRPC status is kept; any other error becomes `InvalidArgument` with the message "request is invalid" and wraps the original. Previously such an error passed through `Public` and typically became `Internal`.
+- Added `Endpoint.ClaimMount`, which `rest.Mount` uses to mount an endpoint once. rpc no longer imports the root module's `internal/mount`. **Breaking** for module graphs that select this rpc release with `rest` v0.1.x or earlier, which still claims endpoints through `internal/mount`: upgrade `rest` together with `rpc`.
 - **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
 
 ### Planned for rest
@@ -45,11 +48,14 @@ names the module it affects when that is not the root module.
 - A call the gateway makes in-process for an HTTP request has the client's address, from the request's `RemoteAddr`, as its gRPC peer, so interceptors find the browser's address with `peer.FromContext`. Other in-process calls keep `LocalAddr`.
 - `Server`'s `/livez` and `/readyz` bypass `HTTPMiddleware` and `Instrumentation.HTTP`, so probes leave no access log records or spans.
 - Added `Options.Route`, called with each matched request and its binding's path template, so HTTP spans and metrics can be named after the route. Pass `telemetry.SetHTTPRoute` from `obs/telemetry`.
+- `Mount` claims the endpoint with `rpc.Endpoint.ClaimMount` instead of the root module's `internal/mount`; requires the matching `rpc` release.
+- **Breaking:** error messages start with `rest:` instead of `trans:`.
 
 ### Planned for proto/v0.3.0
 
 - Added `trans/v1/access.proto` and the `(trans.v1.access)` method option for public, authenticated, and scope-restricted methods.
 - Access compatibility tests require `rpc` v0.3.0.
+- **Breaking:** generated `Register<Service>Trans` functions report a nil implementation as `rest: nil implementation for <service>` instead of `trans: ...`. Regenerate committed code.
 
 ## [rest 0.1.2] - 2026-12-10
 

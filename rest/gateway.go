@@ -16,7 +16,6 @@ import (
 
 	"github.com/luminyra/coll"
 	"github.com/luminyra/trans"
-	"github.com/luminyra/trans/internal/mount"
 	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -206,7 +205,7 @@ func Mount(e *rpc.Endpoint, opts Options) *Gateway {
 	if e == nil {
 		panic("rest: cannot mount a nil endpoint")
 	}
-	if !mount.Claim(e) {
+	if !e.ClaimMount() {
 		panic("rest: endpoint already mounted")
 	}
 	opts.RPC = e.Options()
@@ -230,7 +229,7 @@ func (g *Gateway) Conn() grpc.ClientConnInterface {
 // Register validates the entire service before installing its routes and native RPCs.
 func (g *Gateway) Register(s Service) error {
 	if g == nil {
-		return errors.New("trans: nil gateway")
+		return errors.New("rest: nil gateway")
 	}
 	if g.err != nil {
 		return g.err
@@ -238,10 +237,10 @@ func (g *Gateway) Register(s Service) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if s.Name == "" {
-		return errors.New("trans: service requires a name")
+		return errors.New("rest: service requires a name")
 	}
 	if s.Install == nil && (g.local != nil || g.server != nil) {
-		return fmt.Errorf("trans: service %s requires an installer", s.Name)
+		return fmt.Errorf("rest: service %s requires an installer", s.Name)
 	}
 	_, installed := g.services[s.Name]
 	if g.server != nil {
@@ -249,17 +248,17 @@ func (g *Gateway) Register(s Service) error {
 		installed = installed || native
 	}
 	if installed {
-		return fmt.Errorf("trans: service %s already registered", s.Name)
+		return fmt.Errorf("rest: service %s already registered", s.Name)
 	}
 	for _, b := range s.Bindings {
 		switch b.adapter {
 		case sseAdapter:
 			if g.opts.SSE == nil {
-				return fmt.Errorf("trans: %s requires an SSE server", s.Name)
+				return fmt.Errorf("rest: %s requires an SSE server", s.Name)
 			}
 		case webSocketAdapter:
 			if g.opts.WebSocket == nil {
-				return fmt.Errorf("trans: %s requires a WebSocket server", s.Name)
+				return fmt.Errorf("rest: %s requires a WebSocket server", s.Name)
 			}
 		}
 	}
@@ -272,15 +271,15 @@ func (g *Gateway) Register(s Service) error {
 	next := make([]Binding, 0, len(s.Bindings))
 	for _, b := range s.Bindings {
 		if b.err != nil {
-			return fmt.Errorf("trans: %s for %s: %w", strings.TrimSpace(b.method+" "+b.path), s.Name, b.err)
+			return fmt.Errorf("rest: %s for %s: %w", strings.TrimSpace(b.method+" "+b.path), s.Name, b.err)
 		}
 		if b.method == "" || b.handle == nil {
-			return fmt.Errorf("trans: invalid binding for %s", s.Name)
+			return fmt.Errorf("rest: invalid binding for %s", s.Name)
 		}
 		for _, group := range [][]Binding{current.routes, next} {
 			for _, other := range group {
 				if b.method == other.method && b.pattern.Overlaps(other.pattern) {
-					return fmt.Errorf("trans: %s %s for %s conflicts with %s for %s",
+					return fmt.Errorf("rest: %s %s for %s conflicts with %s for %s",
 						b.method, b.path, s.Name, other.path, other.service)
 				}
 			}
@@ -360,14 +359,14 @@ func checkForwardHeader(name string) error {
 	}
 	switch {
 	case !valid:
-		return fmt.Errorf("trans: invalid forwarded header %q", name)
+		return fmt.Errorf("rest: invalid forwarded header %q", name)
 	case strings.HasPrefix(key, "grpc-"), strings.HasSuffix(key, "-bin"):
-		return fmt.Errorf("trans: reserved forwarded header %q", name)
+		return fmt.Errorf("rest: reserved forwarded header %q", name)
 	}
 	switch key {
 	case "connection", "keep-alive", "proxy-connection", "te", "transfer-encoding", "upgrade",
 		"host", "content-length", "content-type", "cookie", "user-agent":
-		return fmt.Errorf("trans: forwarded header %q is not request metadata", name)
+		return fmt.Errorf("rest: forwarded header %q is not request metadata", name)
 	}
 	return nil
 }
