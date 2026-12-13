@@ -13,6 +13,7 @@ import (
 
 	"github.com/luminyra/errs"
 	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rpc/internal/outbound"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -166,6 +167,22 @@ func TestUpstream(t *testing.T) {
 	if err := Public(Upstream(nativeStatus{status.New(codes.OK, "")}, nil)); err != nil {
 		t.Fatalf("unmarked OK status = %v", err)
 	}
+	// A gateway's Upstream keeps the code that the default client
+	// interceptors would replace, but not one chosen by middleware.
+	notFound := status.Error(codes.NotFound, "private row")
+	for _, tc := range []struct {
+		err     error
+		trailer metadata.MD
+		want    *status.Status
+	}{
+		{outbound.Error{Err: notFound}, nil, status.New(codes.NotFound, "Not Found")},
+		{outbound.Error{Err: notFound}, metadata.Pairs(publicStatusKey, "1"), status.Convert(notFound)},
+		{outbound.Error{Err: notFound, Public: codes.Unavailable}, nil, status.New(codes.Unavailable, "Service Unavailable")},
+	} {
+		if st := status.Convert(Public(Upstream(tc.err, tc.trailer))); st.Code() != tc.want.Code() || st.Message() != tc.want.Message() {
+			t.Errorf("Upstream(%v) = %v, want %v", tc.err, st, tc.want)
+		}
+	}
 	limited := Upstream(Public(&http.MaxBytesError{Limit: 3}), nil)
 	if p := trans.Public(Public(limited)); p.Status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("masked body limit = %+v", p)
@@ -244,6 +261,7 @@ func TestPublicExplicitStatusOverNative(t *testing.T) {
 	}{
 		{"status outside native", wrap(native, notFound...), codes.NotFound, "order not found"},
 		{"status outside a plain wrapper", fmt.Errorf("handler: %w", wrap(fmt.Errorf("call: %w", native), notFound...)), codes.NotFound, "order not found"},
+		{"status outside outbound", wrap(outbound.Error{Err: status.Error(codes.PermissionDenied, "private")}, notFound...), codes.NotFound, "order not found"},
 		{"status outside a public status", wrap(Public(errs.New("x", trans.Status(trans.Aborted), errs.Public.Attr("try again"))), notFound...), codes.Aborted, "try again"},
 		{"no status", wrap(native), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},
 		{"invalid status", wrap(native, trans.Status(trans.Code(99))), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},

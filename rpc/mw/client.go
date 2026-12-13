@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luminyra/resil"
+	"github.com/luminyra/trans/rpc/internal/outbound"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -17,6 +18,21 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
+
+// Upstream keeps the statuses of outgoing calls from reaching remote callers
+// unless the server that produced them was filtered by a Luminyra endpoint,
+// which marks them in the trailer. A handler can then return such an error
+// as it is: rpc.Public reports a generic message without details, and
+// replaces codes for which the remote caller is not responsible, such as
+// Unauthenticated, with Internal. The error keeps the original status, so
+// status.Code, errors.Is and errors.As see it in the handler.
+//
+// rpc.Dial installs Upstream outermost unless ClientOptions.TrustStatus is
+// set. Add it first in the chain of a connection made another way, so that
+// Retry, Breaker and Hedge still judge the original status.
+func Upstream() Client {
+	return Client{Unary: outbound.Unary, Stream: outbound.Stream}
+}
 
 // Timeout sets an end-to-end deadline on calls that have none. A nonpositive
 // duration uses five seconds. A stream keeps its context until the RPC finishes.
@@ -126,7 +142,7 @@ func Breaker(cfg resil.BreakerConfig) Client {
 	denied, _ := status.New(codes.Unavailable, "circuit breaker is open").WithDetails(&errdetails.ErrorInfo{Reason: "CIRCUIT_OPEN", Domain: "trans.luminyra.dev"})
 	mapped := func(err error) error {
 		if errors.Is(err, resil.ErrOpen) {
-			return errors.Join(err, denied.Err())
+			return outbound.Error{Err: errors.Join(err, denied.Err()), Public: codes.Unavailable}
 		}
 		return err
 	}

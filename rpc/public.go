@@ -6,6 +6,7 @@ import (
 
 	"github.com/luminyra/errs"
 	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rpc/internal/outbound"
 	"github.com/luminyra/veto"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -27,6 +28,15 @@ type grpcStatus interface {
 // error is converted with trans.Public, so it has the same status for gRPC
 // and HTTP clients. A trans.Status inside the native status, or below it in
 // the chain, does not replace the native status.
+//
+// A status that an outgoing call returned through [Dial]'s default
+// interceptors, or through mw.Upstream, is public only when the server that
+// produced it was filtered by a Luminyra endpoint. Otherwise Public reports
+// a generic message without details, and the code that the caller is
+// responsible for: Canceled, DeadlineExceeded and Unavailable are kept,
+// ResourceExhausted becomes Unavailable, and other codes, such as
+// Unauthenticated, PermissionDenied or InvalidArgument, become Internal.
+// The error itself keeps the original status for status.Code and logs.
 func Public(err error) error {
 	filtered := filter(err)
 	if filtered.status.Code() == codes.OK {
@@ -57,6 +67,8 @@ func filter(err error) publicStatus {
 		switch original := original.(type) {
 		case localError:
 			return original.filtered()
+		case outbound.Error:
+			return downstream(original)
 		case publicStatus:
 			filtered = original
 		default:
@@ -221,7 +233,7 @@ func (e publicStatus) httpProblem() (*trans.Problem, error) {
 }
 
 // publicStatusKey marks a status that a Luminyra endpoint has filtered.
-const publicStatusKey = "trans-public-status"
+const publicStatusKey = outbound.PublicKey
 
 func markPublic(err error, set func(metadata.MD)) error {
 	if err = Public(err); err != nil {
@@ -233,7 +245,14 @@ func markPublic(err error, set func(metadata.MD)) error {
 // Upstream keeps a status message from a backend only when an rpc server
 // filtered it. Other statuses keep their code with a generic public message.
 // Use Public to obtain the filtered error for a response.
+//
+// Upstream suits a gateway that answers for its backend. It replaces the
+// handling that [Dial]'s default interceptors apply to err, which would
+// replace most codes with Internal.
 func Upstream(err error, trailer metadata.MD) error {
+	if e, ok := err.(outbound.Error); ok && e.Public == codes.OK {
+		err = e.Err
+	}
 	if err == nil || len(trailer.Get(publicStatusKey)) > 0 {
 		return err
 	}
@@ -251,10 +270,30 @@ func (e localError) GRPCStatus() *status.Status {
 
 func (e localError) filtered() publicStatus {
 	source := filter(e.err)
-	code := trans.Code(source.status.Code())
-	httpCode := code.HTTPStatus()
-	if source.httpCode != 0 {
-		httpCode = source.httpCode
+	return generic(trans.Code(source.status.Code()), source.httpCode)
+}
+
+// downstream hides the status of an outgoing call. A remote caller is not
+// responsible for most of its codes.
+func downstream(e outbound.Error) publicStatus {
+	code := e.Public
+	if code == codes.OK {
+		switch code = status.Code(e.Err); code {
+		case codes.OK, codes.Canceled, codes.DeadlineExceeded, codes.Unavailable:
+		case codes.ResourceExhausted:
+			code = codes.Unavailable
+		default:
+			code = codes.Internal
+		}
+	}
+	return generic(trans.Code(code), 0)
+}
+
+// generic returns code with a standard message. A zero httpCode selects the
+// code's HTTP status.
+func generic(code trans.Code, httpCode int) publicStatus {
+	if httpCode == 0 {
+		httpCode = code.HTTPStatus()
 	}
 	message := http.StatusText(httpCode)
 	if message == "" {

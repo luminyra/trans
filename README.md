@@ -572,6 +572,18 @@ if err != nil {
 app.Add(srv.Cleanup("inventory-client", func(context.Context) error { return conn.Close() }))
 ```
 
+A handler may return a downstream error as it is. `Dial` marks every status that a Luminyra endpoint did not filter, such as a connection failure or a status from another gRPC server, and `rpc.Public` then hides its message and details from your callers. It keeps `Canceled`, `DeadlineExceeded` and `Unavailable`, turns `ResourceExhausted` into `Unavailable`, and turns other codes into `Internal`, because a downstream `Unauthenticated` or `InvalidArgument` is not your caller's fault. A status filtered by a Luminyra endpoint stays public. In the handler the error keeps the original status, so you can translate it:
+
+```go
+order, err := inventory.Reserve(ctx, req)
+if status.Code(err) == codes.FailedPrecondition {
+    return nil, errOutOfStock // a public trans error
+}
+return order, err
+```
+
+The marking runs outside the interceptors in `ClientOptions`, so `mw.Retry`, `mw.Breaker` and `mw.Hedge` see the original status. Set `ClientOptions.TrustStatus` only for a server whose statuses your callers may see unchanged. For a connection made without `Dial`, put `mw.Upstream()` first in its chain. The errors of `mw.Bearer` and an open `mw.Breaker` are failures of your service and always reach callers as a generic `Unavailable`.
+
 ## Middleware
 
 `github.com/luminyra/trans/rpc/mw` supplies interceptor pairs. Apply them to the endpoint so browser and native requests share the chain.

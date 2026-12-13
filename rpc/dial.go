@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 	"time"
@@ -12,6 +12,7 @@ import (
 	"github.com/luminyra/coll"
 	"github.com/luminyra/disc"
 	"github.com/luminyra/resil"
+	"github.com/luminyra/trans/rpc/internal/outbound"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/attributes"
 	"google.golang.org/grpc/balancer/roundrobin"
@@ -37,22 +38,38 @@ type ClientOptions struct {
 	StatsHandlers []stats.Handler
 	// DialOptions are appended after the options above.
 	DialOptions []grpc.DialOption
+	// TrustStatus returns the server's statuses as they are. By default a
+	// status is public only when a Luminyra endpoint filtered it, so a
+	// handler that returns another status reveals neither its message nor
+	// its details, and [Public] replaces codes such as Unauthenticated with
+	// Internal. The error keeps the original status for status.Code. Set
+	// TrustStatus only for a server whose statuses may reach your callers.
+	TrustStatus bool
 }
 
 // Dial creates a gRPC connection without waiting for a server. Use a standard
 // gRPC target, or disc:/// followed by the full service name to watch a
 // directory. Close the returned connection during application shutdown.
+//
+// Unless TrustStatus is set, the outermost interceptor marks the statuses
+// that no Luminyra endpoint filtered, as mw.Upstream does; the interceptors
+// in opts see them unchanged.
 func Dial(target string, opts ClientOptions) (*grpc.ClientConn, error) {
 	creds := insecure.NewCredentials()
 	if opts.TLS != nil {
 		creds = credentials.NewTLS(opts.TLS)
 	}
 	policy, _ := json.Marshal(cmp.Or(opts.Balancer, roundrobin.Name))
+	unary, stream := opts.UnaryInterceptors, opts.StreamInterceptors
+	if !opts.TrustStatus {
+		unary = append([]grpc.UnaryClientInterceptor{outbound.Unary}, unary...)
+		stream = append([]grpc.StreamClientInterceptor{outbound.Stream}, stream...)
+	}
 	options := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
 		grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{` + string(policy) + `:{}}]}`),
-		grpc.WithChainUnaryInterceptor(opts.UnaryInterceptors...),
-		grpc.WithChainStreamInterceptor(opts.StreamInterceptors...),
+		grpc.WithChainUnaryInterceptor(unary...),
+		grpc.WithChainStreamInterceptor(stream...),
 	}
 	if strings.HasPrefix(target, "disc:") {
 		service, ok := strings.CutPrefix(target, "disc:///")

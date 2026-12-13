@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/luminyra/trans/rpc/internal/outbound"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -55,15 +56,17 @@ func Propagate(keys ...string) Server {
 
 // Bearer replaces the authorization metadata on outgoing unary and streaming
 // RPCs with a bearer token from src. Token acquisition failures return
-// Unauthenticated. The token is plaintext metadata, so use TLS or an
-// encrypted service mesh in production.
+// Unauthenticated and wrap the error from src. They are failures of this
+// client, so rpc.Public reports them as Unavailable without the message
+// when a handler returns them. The token is plaintext metadata, so use TLS
+// or an encrypted service mesh in production.
 func Bearer(src interface {
 	Token(context.Context) (string, error)
 }) Client {
 	authorize := func(ctx context.Context) (context.Context, error) {
 		token, err := src.Token(ctx)
 		if err != nil {
-			return ctx, bearerError{cause: err}
+			return ctx, outbound.Error{Err: bearerError{cause: err}, Public: codes.Unavailable}
 		}
 		md, _ := metadata.FromOutgoingContext(ctx)
 		if md == nil {
