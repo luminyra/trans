@@ -4,5 +4,8 @@
 // endpoints, and [WriteError] to respond with RFC 9457 problem details.
 // [Status] supplies a canonical [Code]. errs.Code is an application-specific
 // machine-readable code that this package leaves uninterpreted. Use [Reason]
-// for a public business reason and errs.Public for a public message.
+// for a public business reason and errs.Public for a public message. Each of
+// the three is read from the outermost error of the chain that sets it, so a
+// boundary layer can override what a lower layer set, and an explicit Status
+// takes precedence over a code inferred from a wrapped error.
 package trans

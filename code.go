@@ -58,8 +58,17 @@ const statusKey errs.Key[Code] = "trans.status"
 //
 //	errs.New("no rows", trans.Status(trans.NotFound), errs.Public.Attr("job not found"))
 //
-// [Public] reads it together with errs.Public. errs.Code stays the
-// application's own machine-readable code; trans does not interpret it.
+// [Public] reads it together with errs.Public, each from the outermost error
+// of the chain that sets it, so a boundary layer can wrap an error with a
+// different status. Give a new errs.Public message along with it, or the
+// message a lower layer set is kept:
+//
+//	errs.Wrap(err, "query orders", trans.Status(trans.Unavailable), errs.Public.Attr("try again later"))
+//
+// A valid status other than OK takes precedence over the code that [Public]
+// would infer from the chain, such as from a veto validation error or a
+// context error. errs.Code stays the application's own machine-readable
+// code; trans does not interpret it.
 func Status(code Code) slog.Attr {
 	return statusKey.Attr(code)
 }

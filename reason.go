@@ -55,6 +55,10 @@ type Domain string
 // the public message, which is also its Error text. Like [Reason], it
 // panics if the domain or the reason is invalid, so declare the errors as
 // package-level variables. Keep the message a fixed string: a client sees it.
+//
+// The error is made by errs.Sentinel, so it records no time or stack trace
+// of the program's initialization; wrap it with errs.Wrap where it is
+// returned to record where the failure happened.
 func (d Domain) Error(code Code, reason, message string) error {
-	return errs.New(message, Status(code), errs.Public.Attr(message), Reason(string(d), reason))
+	return errs.Sentinel(message, Status(code), errs.Public.Attr(message), Reason(string(d), reason))
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -224,5 +225,49 @@ func TestMetadataCarrier(t *testing.T) {
 	md.Set("traceparent", "second")
 	if md.Get("Traceparent") != "second" || md.Get("missing") != "" || !slices.Equal(md.Keys(), []string{"traceparent"}) {
 		t.Fatalf("carrier = %v", md)
+	}
+}
+
+// The outermost explicit trans.Status wins for gRPC as it does for HTTP,
+// over a native status further in, and never the other way round.
+func TestPublicExplicitStatusOverNative(t *testing.T) {
+	native := status.Error(codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused")
+	hidden := errs.New("private", trans.Status(trans.NotFound), errs.Public.Attr("private message"))
+	notFound := []slog.Attr{trans.Status(trans.NotFound), errs.Public.Attr("order not found")}
+	wrap := func(err error, attrs ...slog.Attr) error { return errs.Wrap(err, "load order", attrs...) }
+	for _, tc := range []struct {
+		name    string
+		err     error
+		code    codes.Code
+		message string
+	}{
+		{"status outside native", wrap(native, notFound...), codes.NotFound, "order not found"},
+		{"status outside a plain wrapper", fmt.Errorf("handler: %w", wrap(fmt.Errorf("call: %w", native), notFound...)), codes.NotFound, "order not found"},
+		{"status outside a public status", wrap(Public(errs.New("x", trans.Status(trans.Aborted), errs.Public.Attr("try again"))), notFound...), codes.Aborted, "try again"},
+		{"no status", wrap(native), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},
+		{"invalid status", wrap(native, trans.Status(trans.Code(99))), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},
+		{"OK status", wrap(native, trans.Status(trans.OK)), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},
+		{"status behind upstream", wrap(Upstream(hidden, nil)), codes.NotFound, "Not Found"},
+		{"same status outside upstream", wrap(Upstream(hidden, nil), trans.Status(trans.NotFound)), codes.NotFound, "Not Found"},
+		{"native first in a join", errors.Join(native, hidden), codes.Unavailable, "dial tcp 10.0.0.7:443: connection refused"},
+		{"status first in a join", errors.Join(hidden, native), codes.NotFound, "private message"},
+		{"status in a later branch", errors.Join(errors.New("plain"), wrap(native, notFound...)), codes.NotFound, "order not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := status.Convert(Public(tc.err))
+			if st.Code() != tc.code || st.Message() != tc.message {
+				t.Fatalf("Public = %v", st)
+			}
+			p, err := HTTPProblem(tc.err)
+			if err != nil || p.Code != trans.Code(tc.code) || p.Message != tc.message {
+				t.Fatalf("HTTPProblem = %+v, %v", p, err)
+			}
+			// Where the explicit status wins, trans.Public agrees.
+			if explicitStatus(tc.err) {
+				if hp := trans.Public(tc.err); hp.Code != trans.Code(tc.code) || hp.Message != tc.message {
+					t.Fatalf("trans.Public = %+v", hp)
+				}
+			}
+		})
 	}
 }

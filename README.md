@@ -373,6 +373,26 @@ What a browser sees depends on the error the service returns:
 | A [`luminyra/errs`](https://github.com/luminyra/errs) error with `trans.Status` and `errs.Public` | The matching status with the public message |
 | An ordinary internal error, such as `errors.New("database offline")` | 500 with a generic message. Log the cause in your service or interceptor if you need it for diagnosis. |
 
+An error can pass through several layers that each set `trans.Status`, `errs.Public` or `trans.Reason`. The outermost value of each wins, so the layer closest to the API decides what the client sees. An explicit `trans.Status` also takes precedence over the code trans would infer from a wrapped error, such as 400 for a veto validation error or 504 for `context.DeadlineExceeded`:
+
+```go
+rows, err := db.Query(ctx, q)
+if err != nil {
+	// Unavailable, even when err wraps ctx.Err().
+	return errs.Wrap(err, "query orders", trans.Status(trans.Unavailable), errs.Public.Attr("Orders are unavailable. Try again later."))
+}
+```
+
+Each attribute is read on its own, so a layer that changes the status should give a matching `errs.Public` message too. An error with its own `Problem()` method still supplies its complete public form. So does a native gRPC status in the chain, unless a layer outside it sets `trans.Status`: then `rpc.Public` and `rpc.HTTPProblem` use that status, as `trans.Public` does, so gRPC and HTTP clients see the same code:
+
+```go
+order, err := inventory.Reserve(ctx, req)
+if status.Code(err) == codes.FailedPrecondition {
+	// FailedPrecondition with this message, not the downstream status.
+	return nil, errs.Wrap(err, "reserve", trans.Status(trans.FailedPrecondition), errs.Public.Attr("Out of stock."))
+}
+```
+
 `rpc.Public` filters native gRPC errors. The gateway calls `rpc.HTTPProblem` to convert an error for HTTP and handle any detail encoding failure. Call `rpc.HTTPProblem` directly when writing a custom HTTP adapter. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
 
 By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.

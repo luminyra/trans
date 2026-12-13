@@ -21,6 +21,12 @@ type grpcStatus interface {
 
 // Public returns the gRPC status error a client may see for err. It retains a
 // native status's message and details while removing private wrappers.
+//
+// Like [trans.Public], Public lets the outermost explicit trans.Status win:
+// when a layer of the chain outside the native status sets a valid one, the
+// error is converted with trans.Public, so it has the same status for gRPC
+// and HTTP clients. A trans.Status inside the native status, or below it in
+// the chain, does not replace the native status.
 func Public(err error) error {
 	filtered := filter(err)
 	if filtered.status.Code() == codes.OK {
@@ -46,7 +52,7 @@ func filter(err error) publicStatus {
 	if err == nil {
 		return publicStatus{}
 	}
-	if original, ok := errors.AsType[grpcStatus](err); ok {
+	if original, ok := errors.AsType[grpcStatus](err); ok && !explicitStatus(err) {
 		var filtered publicStatus
 		switch original := original.(type) {
 		case localError:
@@ -86,6 +92,52 @@ func filter(err error) publicStatus {
 		filtered.problem = p
 	}
 	return filtered
+}
+
+// statusKey reads trans.Status attributes; the key name comes from trans.
+var statusKey = errs.Key[trans.Code](trans.Status(trans.OK).Key)
+
+// explicitStatus reports whether a layer of err's chain outside its first
+// gRPC status sets a valid trans.Status other than OK. Such a status is the
+// one [trans.Public] reports, so it also takes precedence over the gRPC
+// status here: both transports then agree on the outermost explicit status.
+// The chain is walked in the order errors.As visits it.
+func explicitStatus(err error) bool {
+	found, _ := statusBefore(err)
+	return found
+}
+
+// statusBefore walks err until its first gRPC status. It reports whether it
+// found an explicit status first, and whether it stopped.
+func statusBefore(err error) (found, stop bool) {
+	for err != nil {
+		switch x := err.(type) {
+		case grpcStatus:
+			return false, true
+		case *errs.Error:
+			// x sets the status itself when its cause does not set the
+			// same one. An equal value below counts as the cause's, so a
+			// status hidden behind a gRPC status never wins.
+			if code, ok := statusKey.Outer(x); ok {
+				if inner, ok := statusKey.Outer(x.Unwrap()); !ok || inner != code {
+					return code > trans.OK && code <= trans.Unauthenticated, true
+				}
+			}
+			err = x.Unwrap()
+		case interface{ Unwrap() error }:
+			err = x.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, branch := range x.Unwrap() {
+				if found, stop := statusBefore(branch); stop {
+					return found, true
+				}
+			}
+			return false, false
+		default:
+			return false, false
+		}
+	}
+	return false, false
 }
 
 func publicValidation(p *trans.Problem, validation *veto.Error) publicStatus {

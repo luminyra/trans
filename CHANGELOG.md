@@ -13,6 +13,13 @@ names the module it affects when that is not the root module.
 - `Domain` declares an API's public errors in one line each: `Domain.Error(code, reason, message)` returns an errs error with the canonical code, the business reason and the public message.
 - `TrustProxies` attributes requests from trusted reverse proxies to the client that `X-Forwarded-For` names, by setting the request's `RemoteAddr`.
 
+### Changed
+
+- **Breaking:** `Public` reads `Status`, `errs.Public` and `Reason` from the outermost error of the chain that sets each, so a boundary layer overrides what a lower layer set. Previously the innermost value won. A layer that changes the status should also set `errs.Public`.
+- **Breaking:** a valid `Status` other than `OK` takes precedence over the code inferred from a wrapped veto validation error, `http.MaxBytesError`, an error with an `HTTPStatus()` method, or a context error. For example, `errs.Wrap(ctx.Err(), "query", trans.Status(trans.Unavailable))` is now 503, and `errs.Wrap(validationErr, "import row", trans.Status(trans.Internal))` is 500 without field details. `Status(InvalidArgument)` on a validation error keeps the field details. Errors without a `Status`, and errors with a `Problem()` method, are mapped as before. `rpc.Public` and `rpc.HTTPProblem` follow, since they use `Public`.
+- `Domain.Error` creates its error with `errs.Sentinel`, so a package-level declaration records no time or stack trace of the program's start-up; wrap it where it is returned.
+- Requires an `errs` release with `Key.Outer` and `errs.Sentinel`.
+
 ### Planned for rpc/v0.3.0
 
 - Added `mw.Bearer` for unary and streaming clients and `mw.Authorize` for method-level access declarations.
@@ -21,6 +28,7 @@ names the module it affects when that is not the root module.
 - Added `mw.Log`, which writes one record per finished call with its method, code, duration and the unfiltered error, at a level chosen by the code (`mw.CodeLevel` by default).
 - Added `mw.MapErrors`, which passes every error a handler returns through one function, so an API translates its domain errors into public ones in one place.
 - Added `mw.Identify`, which passes the Authorization value to a function on every method, public ones included, and returns that function's errors unchanged. Use it when public methods still need to know their caller.
+- `rpc.Public` and `rpc.HTTPProblem` let a valid `trans.Status` win over a native gRPC status, including a status marked by `Dial`, when the layer that sets it is outside the native status in the chain, as `trans.Public` does. The same error then has the same code for gRPC and HTTP clients. A `trans.Status` inside or below the native status still does not replace it.
 - **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
 
 ### Planned for rest

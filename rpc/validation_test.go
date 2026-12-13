@@ -192,3 +192,26 @@ func TestPublicValidationDetails(t *testing.T) {
 		t.Fatalf("custom problem = %+v, %v", p, err)
 	}
 }
+
+func TestPublicExplicitStatus(t *testing.T) {
+	validation := (&validationInput{email: "ada@"}).Validate()
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+		http int
+	}{
+		{"validation", errs.Wrap(validation, "import row", trans.Status(trans.Internal)), codes.Internal, 500},
+		{"context", errs.Wrap(context.Canceled, "query", trans.Status(trans.Unavailable)), codes.Unavailable, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := status.Convert(Public(tc.err))
+			if st.Code() != tc.code || len(st.Details()) != 0 {
+				t.Fatalf("status = %v", st)
+			}
+			if p, err := HTTPProblem(tc.err); err != nil || p.Status != tc.http || len(p.Details) != 0 {
+				t.Fatalf("HTTPProblem = %+v, %v", p, err)
+			}
+		})
+	}
+}

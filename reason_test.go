@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/luminyra/errs"
 )
 
 func TestInvalidReasonPanics(t *testing.T) {
@@ -37,6 +39,9 @@ func TestDomainError(t *testing.T) {
 	}
 	if err.Error() != "Order not found." {
 		t.Fatalf("Error() = %q", err.Error())
+	}
+	if e, _ := errs.From(err); !e.Time().IsZero() {
+		t.Error("a declared error must be a sentinel without a time or stack trace")
 	}
 	defer func() {
 		if recover() == nil {

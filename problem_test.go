@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/luminyra/errs"
+	"github.com/luminyra/veto"
 )
 
 type suppliedProblem struct{ p *Problem }
@@ -100,5 +101,62 @@ func TestWriteError(t *testing.T) {
 	WriteError(w, nil, bad)
 	if w.Code != 500 || !strings.Contains(w.Body.String(), `"code":"INTERNAL"`) {
 		t.Fatalf("bad detail response = %d %q", w.Code, w.Body)
+	}
+}
+
+func TestPublicExplicitStatus(t *testing.T) {
+	validation := veto.Field("email", "ada@", veto.Email)
+	deadline, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	<-deadline.Done()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		status  int
+		code    Code
+		message string
+		details int
+	}{
+		{"context error", errs.Wrap(deadline.Err(), "query", Status(Unavailable)), 503, Unavailable, "Service Unavailable", 0},
+		{"canceled with public message", errs.Wrap(context.Canceled, "query", Status(Unavailable), errs.Public.Attr("try again")), 503, Unavailable, "try again", 0},
+		{"validation", errs.Wrap(validation, "import row", Status(Internal)), 500, Internal, "Internal Server Error", 0},
+		{"agreeing validation", errs.Wrap(validation, "import row", Status(InvalidArgument), errs.Public.Attr("bad row")), 400, InvalidArgument, validation.Error(), 1},
+		{"HTTP status", errs.Wrap(requestStatus(404), "proxy", Status(Unavailable)), 503, Unavailable, "Service Unavailable", 0},
+		{"max bytes", errs.Wrap(&http.MaxBytesError{Limit: 1}, "read", Status(InvalidArgument)), 400, InvalidArgument, "Bad Request", 0},
+		{"invalid status keeps inference", errs.Wrap(context.Canceled, "query", Status(Code(99))), 499, Canceled, "context canceled", 0},
+		{"OK keeps inference", errs.Wrap(validation, "import row", Status(OK)), 400, InvalidArgument, validation.Error(), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Public(errs.Wrap(tc.err, "outer wrapper without status"))
+			if p.Status != tc.status || p.Code != tc.code || p.Message != tc.message || len(p.Details) != tc.details {
+				t.Fatalf("Public = %+v", p)
+			}
+		})
+	}
+}
+
+func TestPublicOutermostWins(t *testing.T) {
+	inner := errs.New("no rows", Status(NotFound), errs.Public.Attr("order not found"), Reason("orders.example.com", "ORDER_NOT_FOUND"))
+	outer := errs.Wrap(fmt.Errorf("repo: %w", inner), "reserve",
+		Status(FailedPrecondition), errs.Public.Attr("order is closed"), Reason("orders.example.com", "ORDER_CLOSED"))
+	if p := Public(outer); p.Status != 400 || p.Code != FailedPrecondition || p.Message != "order is closed" || p.Reason != "ORDER_CLOSED" {
+		t.Fatalf("Public = %+v", p)
+	}
+	// Each attribute is read on its own: an outer status alone keeps the
+	// inner message.
+	statusOnly := errs.Wrap(inner, "reserve", Status(Unavailable))
+	if p := Public(statusOnly); p.Code != Unavailable || p.Message != "order not found" || p.Reason != "ORDER_NOT_FOUND" {
+		t.Fatalf("Public = %+v", p)
+	}
+	// A Problem method still takes precedence over an outer status.
+	provider := suppliedProblem{&Problem{Status: 409, Code: Aborted, Message: "explicit problem"}}
+	if p := Public(errs.Wrap(provider, "reserve", Status(Internal))); p.Code != Aborted || p.Message != "explicit problem" {
+		t.Fatalf("Public = %+v", p)
+	}
+	// A validation error keeps the outermost reason.
+	validation := errs.Wrap(errs.Wrap(veto.Field("email", "", veto.Required), "inner", Reason("orders.example.com", "INNER")),
+		"outer", Reason("orders.example.com", "OUTER"))
+	if p := Public(validation); p.Code != InvalidArgument || p.Reason != "OUTER" {
+		t.Fatalf("Public = %+v", p)
 	}
 }

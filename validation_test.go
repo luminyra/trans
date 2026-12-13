@@ -20,7 +20,7 @@ func TestPublicValidation(t *testing.T) {
 		veto.Field("email", "ada@", veto.Email),
 		veto.Fail("SIGNUP", "contains \"quotes\"\nand a line break"),
 	)
-	p := Public(errs.Wrap(errors.Join(&http.MaxBytesError{Limit: 1}, err), "private", Status(Internal), Reason(domain, reason)))
+	p := Public(errs.Wrap(errors.Join(&http.MaxBytesError{Limit: 1}, err), "private", Reason(domain, reason)))
 	if p.Status != 400 || p.Code != InvalidArgument || p.Message != err.Error() ||
 		p.Type() != "https://accounts.example.com/problems/invalid-signup" || len(p.Details) != 2 {
 		t.Fatalf("problem = %+v", p)

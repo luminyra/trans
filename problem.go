@@ -28,15 +28,27 @@ type Problem struct {
 }
 
 // Public returns the problem a client may see for err, or nil for nil.
-// An error may supply its own public form with a Problem method. A validation
-// error from veto becomes HTTP 400 with BadRequest field details.
+//
+// An error may supply its own public form with a Problem method, which takes
+// precedence over everything else. Otherwise a [Status] attribute set by the
+// caller decides the code, even when the chain also holds an error that
+// would imply one. Without it, the code comes from the chain: a validation
+// error from veto becomes HTTP 400 with BadRequest field details, an
+// [http.MaxBytesError] 413, an error with an HTTPStatus() int method that
+// status, and [context.Canceled] or [context.DeadlineExceeded] their codes.
+// Any other error is Internal.
+//
+// Status, errs.Public and [Reason] are each read from the outermost error of
+// the chain that sets them, so a boundary layer overrides what a lower
+// layer set. A layer that changes the Status should also give a Public
+// message, or the message of a lower layer may no longer match the code.
 func Public(err error) *Problem {
 	if err == nil {
 		return nil
 	}
 	p := publicProblem(err)
 	if p != nil && p.Domain == "" && p.Reason == "" {
-		if why, ok := reasonKey.From(err); ok && validReason(why.Domain, why.Name) {
+		if why, ok := reasonKey.Outer(err); ok && validReason(why.Domain, why.Name) {
 			p.Domain, p.Reason = why.Domain, why.Name
 		}
 	}
@@ -50,7 +62,16 @@ func publicProblem(err error) *Problem {
 	}](err); ok {
 		return e.Problem()
 	}
-	if validation, ok := errors.AsType[*veto.Error](err); ok && validation != nil {
+	validation, _ := errors.AsType[*veto.Error](err)
+	if code, ok := statusKey.Outer(err); ok && code != OK && code < Code(len(codeNames)) {
+		if code == InvalidArgument && validation != nil {
+			// The explicit status agrees with the validation error, so
+			// keep its field details.
+			return validationProblem(err, validation)
+		}
+		return codeProblem(err, code)
+	}
+	if validation != nil {
 		return validationProblem(err, validation)
 	}
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
@@ -70,12 +91,13 @@ func publicProblem(err error) *Problem {
 	case errors.Is(err, context.DeadlineExceeded):
 		return &Problem{Status: DeadlineExceeded.HTTPStatus(), Code: DeadlineExceeded, Message: context.DeadlineExceeded.Error()}
 	}
-	code, _ := statusKey.From(err)
-	if code == OK || code >= Code(len(codeNames)) {
-		code = Internal
+	return codeProblem(err, Internal)
 	}
+
+// codeProblem returns the problem for code with the outermost public message.
+func codeProblem(err error, code Code) *Problem {
 	status := code.HTTPStatus()
-	message, _ := errs.Public.From(err)
+	message, _ := errs.Public.Outer(err)
 	if message == "" {
 		message = http.StatusText(status)
 		if message == "" {
@@ -103,7 +125,7 @@ func validationProblem(err error, validation *veto.Error) *Problem {
 		return &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
 	}
 	p := &Problem{Status: http.StatusBadRequest, Code: InvalidArgument, Message: validation.Error(), Details: []jsontext.Value{data}}
-	if why, ok := reasonKey.From(err); ok && validReason(why.Domain, why.Name) {
+	if why, ok := reasonKey.Outer(err); ok && validReason(why.Domain, why.Name) {
 		p.Domain, p.Reason = why.Domain, why.Name
 		p.Details = append(p.Details, errorInfoJSON(p.Domain, p.Reason))
 	}
