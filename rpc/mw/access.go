@@ -46,7 +46,7 @@ func resolveAccess(fullMethod string) access {
 	if !ok || !split || !protoreflect.Name(method).IsValid() {
 		return access{}
 	}
-	if service == "grpc.health.v1.Health" {
+	if healthMethod(fullMethod) {
 		return access{declared: true, public: true}
 	}
 	descriptor, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(service))
@@ -128,6 +128,7 @@ func (a *access) merge(raw []byte) bool {
 // empty declaration, and must return nil: it must also fail for an
 // anonymous caller, which Identify lets through. Undeclared methods return
 // PermissionDenied. Pass seal.RequireScopes as check. A nil check panics.
+// An error from check maps to a status as in [Authenticate].
 func Authorize(check func(ctx context.Context, scopes ...string) error) Server {
 	if check == nil {
 		panic("mw: Authorize requires a scope check")
@@ -139,7 +140,7 @@ func Authorize(check func(ctx context.Context, scopes ...string) error) Server {
 		}
 		if !rule.public {
 			if err := check(ctx, slices.Clone(rule.scopes)...); err != nil {
-				return authenticationFailure(err)
+				return authenticationFailure(ctx, err)
 			}
 		}
 		return next(ctx)

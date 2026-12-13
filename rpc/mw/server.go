@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/luminyra/errs"
@@ -40,6 +41,8 @@ type DeadlineConfig struct {
 }
 
 // Deadline sets missing unary deadlines and caps all RPC deadlines at Max.
+// grpc.health.v1.Health methods keep their own deadlines, so a health
+// Watch stream is not ended every Max.
 func Deadline(cfg DeadlineConfig) Server {
 	if cfg.Default <= 0 {
 		cfg.Default = 10 * time.Second
@@ -47,7 +50,10 @@ func Deadline(cfg DeadlineConfig) Server {
 	if cfg.Max <= 0 {
 		cfg.Max = time.Minute
 	}
-	return wrapServer(func(ctx context.Context, _ string, stream bool, next func(context.Context) error) error {
+	return wrapServer(func(ctx context.Context, method string, stream bool, next func(context.Context) error) error {
+		if healthMethod(method) {
+			return next(ctx)
+		}
 		bound := cfg.Max
 		deadline, ok := ctx.Deadline()
 		if ok && time.Until(deadline) <= bound {
@@ -62,14 +68,25 @@ func Deadline(cfg DeadlineConfig) Server {
 	})
 }
 
-// Limit limits the rate of incoming RPCs using l.
+// Limit limits the rate of incoming RPCs using l. grpc.health.v1.Health
+// methods are not limited, so probes still succeed under load.
 func Limit(l *resil.Limiter) Server { return admit(l.Do) }
 
-// Bulkhead limits concurrent RPC handlers using b.
+// Bulkhead limits concurrent RPC handlers using b. grpc.health.v1.Health
+// methods are not limited, so probes still succeed under load.
 func Bulkhead(b *resil.Bulkhead) Server { return admit(b.Do) }
 
+// healthMethod reports whether method belongs to the gRPC health service,
+// which probes call and which no middleware should reject.
+func healthMethod(method string) bool {
+	return strings.HasPrefix(method, "/grpc.health.v1.Health/")
+}
+
 func admit(do func(context.Context, func(context.Context) error) error) Server {
-	return wrapServer(func(ctx context.Context, _ string, _ bool, next func(context.Context) error) error {
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		if healthMethod(method) {
+			return next(ctx)
+		}
 		err := do(ctx, next)
 		if errors.Is(err, resil.ErrRejected) {
 			return status.Error(codes.ResourceExhausted, "RPC capacity exhausted")
@@ -82,8 +99,15 @@ func admit(do func(context.Context, func(context.Context) error) error) Server {
 // authenticated context to the handler. Public methods declared with
 // (trans.v1.access) and grpc.health.v1.Health methods bypass verification.
 // An error from fn with a Forbidden() bool method that returns true, such
-// as seal.ErrForbidden, maps to PermissionDenied; every other error maps to
-// Unauthenticated.
+// as seal.ErrForbidden, maps to PermissionDenied. An error that says the
+// credential could not be checked maps to Unavailable, so a client retries
+// instead of signing its user out: one with an HTTPStatus() int method that
+// returns a 5xx status, such as seal.ErrKeysUnavailable, or a context error
+// while the call's own context is still live. When the call's context has
+// ended, its Canceled or DeadlineExceeded status is returned. Every other
+// error maps to Unauthenticated. The status message stays generic, and the
+// returned error wraps fn's error for errors.Is and for logs, such as the
+// records of [Log].
 func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
 	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
 		if accessOf(method).public {
@@ -97,7 +121,7 @@ func Authenticate(fn func(context.Context, string) (context.Context, error)) Ser
 		if err == nil {
 			return next(verified)
 		}
-		return authenticationFailure(err)
+		return authenticationFailure(ctx, err)
 	})
 }
 
@@ -143,14 +167,54 @@ func MapErrors(fn func(error) error) Server {
 	})
 }
 
-func authenticationFailure(err error) error {
+// authenticationFailure maps an error from a credential check to a status
+// that keeps the error as its cause.
+func authenticationFailure(ctx context.Context, err error) error {
+	code := codes.Unauthenticated
 	if f, ok := errors.AsType[interface {
 		error
 		Forbidden() bool
 	}](err); ok && f.Forbidden() {
-		return status.Error(codes.PermissionDenied, "permission denied")
+		code = codes.PermissionDenied
+	} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		code = codes.Unavailable
+		if ctx.Err() != nil {
+			code = status.FromContextError(ctx.Err()).Code()
+		}
+	} else if s, ok := errors.AsType[interface {
+		error
+		HTTPStatus() int
+	}](err); ok && s.HTTPStatus() >= 500 {
+		code = codes.Unavailable
 	}
-	return status.Error(codes.Unauthenticated, "unauthenticated")
+	return accessError{code: code, cause: err}
+}
+
+// accessError is a failed credential check. Its status has a generic
+// message; Error and Unwrap expose the cause locally.
+type accessError struct {
+	code  codes.Code
+	cause error
+}
+
+func (e accessError) Error() string { return e.message() + ": " + e.cause.Error() }
+func (e accessError) Unwrap() error { return e.cause }
+
+// GRPCStatus returns the status for the caller, without the cause.
+func (e accessError) GRPCStatus() *status.Status { return status.New(e.code, e.message()) }
+
+func (e accessError) message() string {
+	switch e.code {
+	case codes.PermissionDenied:
+		return "permission denied"
+	case codes.Unavailable:
+		return "authentication unavailable"
+	case codes.Canceled:
+		return "canceled"
+	case codes.DeadlineExceeded:
+		return "deadline exceeded"
+	}
+	return "unauthenticated"
 }
 
 // Skip bypasses s for the listed full RPC method names.

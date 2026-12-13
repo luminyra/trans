@@ -2,8 +2,10 @@ package mw_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +156,41 @@ func TestIdentityAcrossServices(t *testing.T) {
 	case <-observed:
 		t.Fatal("scope failure reached the downstream service")
 	default:
+	}
+}
+
+type failingKeys struct{}
+
+func (failingKeys) Key(context.Context, string, string) (any, error) {
+	return nil, errors.New("dial tcp 10.0.0.9:443: connection refused")
+}
+
+// When the verifier cannot reach its keys, the caller may retry: the call
+// fails with Unavailable instead of Unauthenticated.
+func TestAuthenticateKeysUnavailable(t *testing.T) {
+	key, err := seal.GenerateKey("EdDSA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := seal.NewKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := seal.NewSigner(seal.SignerConfig{Issuer: "https://identity.example", Keys: ring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := signer.Sign(t.Context(), seal.Token{Subject: "customer", Audience: []string{"orders"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := seal.NewVerifier(seal.VerifierConfig{Issuer: "https://identity.example", Audience: []string{"orders"}, Keys: failingKeys{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs("authorization", "Bearer "+token))
+	err = serverCall(mw.Authenticate(verifier.Authenticate), false, ctx, method, func(context.Context) error { return nil })
+	if st := status.Convert(err); st.Code() != codes.Unavailable || !errors.Is(err, seal.ErrKeysUnavailable) || strings.Contains(st.Message(), "10.0.0.9") {
+		t.Fatalf("error = %v, status %v", err, st)
 	}
 }

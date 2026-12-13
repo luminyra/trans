@@ -46,7 +46,9 @@ func CodeLevel(code codes.Code) slog.Level {
 // github.com/luminyra/obs/telemetry, puts them on every record. Place Log
 // after the middleware that identifies the caller, so that it sees the
 // identity, and before the middleware that may reject the call, so that
-// rejections are logged too.
+// rejections are logged too. A call that [Authenticate] or [Identify]
+// rejects is logged only by a Log placed before them, whose records then
+// lack the identity; their errors keep the verifier's cause for that log.
 func Log(logger *slog.Logger, cfg LogConfig) Server {
 	if logger == nil {
 		logger = slog.Default()

@@ -604,7 +604,7 @@ scope. `mw.Authorize` calls its check for every method that is not public, with
 no scopes for `{}`, so the check must also reject an anonymous caller. Omission returns `PermissionDenied`. The standard gRPC health methods
 are public. Tenant identity comes from the verified token's `tid` claim.
 
-`mw.Authenticate` skips public methods and turns every failure into `Unauthenticated`. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
+`mw.Authenticate` skips public methods and turns a failure into `Unauthenticated`, or `PermissionDenied` for an error with a `Forbidden() bool` method. When the credential could not be checked, such as `seal.ErrKeysUnavailable` or another error whose `HTTPStatus()` is 5xx, it returns `Unavailable`, so clients retry instead of signing out. The status message is generic; the returned error wraps your function's error, so `mw.Log` placed before `mw.Authenticate` records the cause. `mw.Limit`, `mw.Bulkhead` and `mw.Deadline` leave the gRPC health methods alone, so probes succeed under load. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
 
 ```go
 unary, stream := mw.ServerChain(mw.Recover(logger),

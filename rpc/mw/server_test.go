@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 const method = "/mwtest.v1.Orders/Get"
@@ -75,7 +76,7 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 					}
 					return nil
 				})
-				if status.Code(err) != tc.code || (err != nil && strings.Contains(err.Error(), "diagnostics")) {
+				if status.Code(err) != tc.code || strings.Contains(status.Convert(err).Message(), "diagnostics") {
 					t.Fatalf("authentication status = %s, want %s", status.Code(err), tc.code)
 				}
 			}
@@ -184,6 +185,78 @@ func TestServerDeadline(t *testing.T) {
 			}
 		}
 	})
+}
+
+type httpStatusError int
+
+func (e httpStatusError) Error() string   { return fmt.Sprintf("status %d", int(e)) }
+func (e httpStatusError) HTTPStatus() int { return int(e) }
+
+// A failed credential check keeps its cause locally and reports whether the
+// caller can retry.
+func TestAuthenticationFailureCause(t *testing.T) {
+	protected := registerAccessFixture(t, map[string]*descriptorpb.MethodOptions{"Lookup": accessOption(accessMessage(false, "orders.read"))})
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		cause error
+		code  codes.Code
+	}{
+		{"invalid token", t.Context(), httpStatusError(401), codes.Unauthenticated},
+		{"plain error", t.Context(), errors.New("jwks: bad signature"), codes.Unauthenticated},
+		{"key source down", t.Context(), fmt.Errorf("jwks fetch: %w", httpStatusError(503)), codes.Unavailable},
+		{"internal failure", t.Context(), httpStatusError(500), codes.Unavailable},
+		{"dependency timeout", t.Context(), fmt.Errorf("jwks fetch: %w", context.DeadlineExceeded), codes.Unavailable},
+		{"caller canceled", ended, fmt.Errorf("jwks fetch: %w", context.Canceled), codes.Canceled},
+		{"forbidden", t.Context(), forbiddenError{}, codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := mw.Authenticate(func(ctx context.Context, _ string) (context.Context, error) { return nil, tc.cause })
+			check := mw.Authorize(func(context.Context, ...string) error { return tc.cause })
+			for _, m := range []mw.Server{auth, check} {
+				err := serverCall(m, false, tc.ctx, "/"+protected+"/Lookup", func(context.Context) error { return nil })
+				st := status.Convert(err)
+				if st.Code() != tc.code || !errors.Is(err, tc.cause) || strings.Contains(st.Message(), tc.cause.Error()) ||
+					!strings.Contains(err.Error(), tc.cause.Error()) {
+					t.Fatalf("error = %v, status %v", err, st)
+				}
+			}
+		})
+	}
+}
+
+func TestHealthBypassesCapacityAndDeadline(t *testing.T) {
+	const health = "/grpc.health.v1.Health/Check"
+	b, err := resil.NewBulkhead(resil.BulkheadConfig{MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := resil.NewLimiter(resil.LimiterConfig{Rate: 1, Burst: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []mw.Server{mw.Bulkhead(b), mw.Limit(l)} {
+		err := serverCall(m, false, t.Context(), method, func(context.Context) error {
+			if err := serverCall(m, false, t.Context(), method, func(context.Context) error { return nil }); status.Code(err) != codes.ResourceExhausted {
+				t.Fatalf("not saturated: %v", err)
+			}
+			return serverCall(m, false, t.Context(), health, func(context.Context) error { return nil })
+		})
+		if err != nil {
+			t.Fatalf("health check rejected: %v", err)
+		}
+	}
+	deadline := mw.Deadline(mw.DeadlineConfig{Max: time.Second})
+	for _, stream := range []bool{false, true} {
+		_ = serverCall(deadline, stream, t.Context(), "/grpc.health.v1.Health/Watch", func(ctx context.Context) error {
+			if _, ok := ctx.Deadline(); ok {
+				t.Fatal("health call has a deadline")
+			}
+			return nil
+		})
+	}
 }
 
 func TestCapacity(t *testing.T) {
