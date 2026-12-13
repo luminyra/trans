@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -165,6 +166,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *Gateway) dispatch(w http.ResponseWriter, r *http.Request, b *Binding, params map[string]string) {
+	// Error records name the route, not the path, which may hold IDs.
+	r = r.WithContext(context.WithValue(r.Context(), routeKey{}, b.path))
 	if g.opts.Route != nil {
 		g.opts.Route(r, b.path)
 	}

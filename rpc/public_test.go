@@ -290,3 +290,19 @@ func TestPublicExplicitStatusOverNative(t *testing.T) {
 		})
 	}
 }
+
+// Options.Logger receives recovered panics.
+func TestRecoverLogger(t *testing.T) {
+	var logs strings.Builder
+	options := Options{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	unary, stream := options.Interceptors()
+	if _, err := unary(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/a.B/C"}, func(context.Context, any) (any, error) { panic("handler") }); status.Code(err) != codes.Internal {
+		t.Fatal(err)
+	}
+	if err := stream(nil, &interceptedStream{ctx: t.Context()}, &grpc.StreamServerInfo{FullMethod: "/a.B/D"}, func(any, grpc.ServerStream) error { panic("stream handler") }); status.Code(err) != codes.Internal {
+		t.Fatal(err)
+	}
+	if strings.Count(logs.String(), "grpc handler panic") != 2 || !strings.Contains(logs.String(), "/a.B/D") {
+		t.Fatalf("logs = %s", logs.String())
+	}
+}

@@ -1,7 +1,10 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -499,3 +502,51 @@ func reversed[T any](s []T) []T {
 	return r
 }
 
+// The gateway logs the errors it answers with by route, at Error for 5xx
+// and at Debug otherwise, without the request's body or credentials.
+func TestGatewayErrorLog(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	g := localEchoHTTP(t, Options{RPC: rpc.Options{Logger: logger}})
+	r := request("GET", "/echo/private", "", "")
+	r.Header.Set("Authorization", "Bearer token-123")
+	if w := serve(g, r); w.Code != 500 {
+		t.Fatal(w.Code)
+	}
+	if w := serve(g, request("POST", "/echo", "application/json", `{"secret`)); w.Code != 400 {
+		t.Fatal(w.Code)
+	}
+	serve(g, request("GET", "/missing/42", "", ""))
+	var records []map[string]any
+	for line := range strings.Lines(logs.String()) {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	if len(records) != 3 {
+		t.Fatalf("logs = %s", &logs)
+	}
+	want := []struct {
+		level, route string
+		status       float64
+	}{{"ERROR", "/echo/{value}", 500}, {"DEBUG", "/echo", 400}, {"DEBUG", "", 404}}
+	for i, w := range want {
+		r := records[i]
+		route, _ := r["route"].(string)
+		if r["msg"] != "http gateway error" || r["level"] != w.level || route != w.route || r["status"] != w.status || r["method"] == nil {
+			t.Errorf("record %d = %v", i, r)
+		}
+	}
+	if strings.Contains(logs.String(), "token-123") || strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), "/echo/private") {
+		t.Fatalf("logs leak the request: %s", &logs)
+	}
+	// Info level drops the client errors.
+	logs.Reset()
+	g = localEchoHTTP(t, Options{RPC: rpc.Options{Logger: slog.New(slog.NewJSONHandler(&logs, nil))}})
+	serve(g, request("GET", "/missing", "", ""))
+	if logs.Len() != 0 {
+		t.Fatalf("logs = %s", &logs)
+	}
+}

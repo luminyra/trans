@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -13,12 +14,15 @@ type Options struct {
 	UnaryInterceptors  []grpc.UnaryServerInterceptor
 	StreamInterceptors []grpc.StreamServerInterceptor
 	StatsHandlers      []stats.Handler
+	// Logger receives recovered panics with their stacks. Nil means
+	// slog.Default.
+	Logger *slog.Logger
 }
 
 // ServerOptions returns the options that give a gRPC server the behavior of
 // in-process calls: errors filtered with [Public], a panicking handler
 // recovered by failing only its RPC with codes.Internal (the panic and stack
-// are logged with slog.Default), then the interceptors and stats handlers in
+// are logged with o.Logger), then the interceptors and stats handlers in
 // o. The last interceptor calls Validate() error on requests that implement
 // it, including each received stream message. A Validate error that is not
 // a veto validation error and has no valid trans.Status, Problem method or
@@ -45,11 +49,13 @@ func (o Options) Interceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerI
 }
 
 func (o Options) unaryInterceptors() []grpc.UnaryServerInterceptor {
-	return append(append([]grpc.UnaryServerInterceptor{publicUnary, recoverUnary}, o.UnaryInterceptors...), validateUnary)
+	r := recoverer{o.Logger}
+	return append(append([]grpc.UnaryServerInterceptor{publicUnary, r.unary}, o.UnaryInterceptors...), validateUnary)
 }
 
 func (o Options) streamInterceptors() []grpc.StreamServerInterceptor {
-	return append(append([]grpc.StreamServerInterceptor{publicStream, recoverStream}, o.StreamInterceptors...), validateStream)
+	r := recoverer{o.Logger}
+	return append(append([]grpc.StreamServerInterceptor{publicStream, r.stream}, o.StreamInterceptors...), validateStream)
 }
 
 func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {

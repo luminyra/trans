@@ -24,16 +24,20 @@ func publicStream(impl any, stream grpc.ServerStream, info *grpc.StreamServerInf
 	return markPublic(handler(impl, stream), stream.SetTrailer)
 }
 
-func recoverUnary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+// recoverer fails only the RPC of a panicking handler or interceptor, and
+// logs the panic with logger.
+type recoverer struct{ logger *slog.Logger }
+
+func (r recoverer) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
 	if p := errs.Recover(func() { resp, err = handler(ctx, req) }); p != nil {
-		return nil, handlerPanic(ctx, info.FullMethod, p)
+		return nil, r.handlerPanic(ctx, info.FullMethod, p)
 	}
 	return resp, err
 }
 
-func recoverStream(impl any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
+func (r recoverer) stream(impl any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
 	if p := errs.Recover(func() { err = handler(impl, stream) }); p != nil {
-		return handlerPanic(stream.Context(), info.FullMethod, p)
+		return r.handlerPanic(stream.Context(), info.FullMethod, p)
 	}
 	return err
 }
@@ -94,8 +98,12 @@ func validationError(err error) error {
 
 // handlerPanic logs a recovered handler panic and hides it from the client.
 // p comes from errs.Recover, so logging it records the stack of the panic.
-func handlerPanic(ctx context.Context, method string, p error) error {
-	slog.Default().LogAttrs(ctx, slog.LevelError, "grpc handler panic",
+func (r recoverer) handlerPanic(ctx context.Context, method string, p error) error {
+	logger := r.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.LogAttrs(ctx, slog.LevelError, "grpc handler panic",
 		slog.String("method", method), slog.Any("panic", p))
 	return status.Error(codes.Internal, http.StatusText(http.StatusInternalServerError))
 }

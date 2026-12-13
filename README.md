@@ -548,6 +548,8 @@ incoming trace headers are forwarded. Add other headers, such as `baggage`,
 explicitly with `Options.ForwardHeaders`. `Register` rejects `grpc-` names, `-bin`
 suffixes and connection-level headers such as `Cookie` and `Host`.
 
+The gateway logs each error it answers with through the logger of its `rpc.Options` (`ServerOptions.Logger` for `rest.Server`, otherwise `slog.Default`): at level Error for 5xx and Debug for 4xx, with the method, the binding's path template, the status and the error, never the body or headers.
+
 ### Limit requests
 
 `Options.MaxRequestBytes` defaults to 4 MiB. It caps the request body for unary and server-streaming bindings, including raw bodies, and each JSON message in a client-streaming upload. Exceeding the limit returns HTTP 413. A raw client-streaming upload is read in chunks of up to 64 KiB with no total size limit. `Options.UnaryTimeout` bounds each unary call. A `Grpc-Timeout` request header can shorten that deadline, and an expired call answers 504.

@@ -117,6 +117,7 @@ func NewServer(opts ServerOptions) *Server {
 	unary, streams := mw.ServerChain(chain...)
 	endpoint := rpc.NewEndpoint(opts.GRPCAddr, rpc.Options{
 		UnaryInterceptors: unary, StreamInterceptors: streams, StatsHandlers: slices.Clone(ins.StatsHandlers),
+		Logger: opts.Logger,
 	})
 	gwOpts := opts.Gateway
 	gwOpts.Propagate, gwOpts.Route = ins.Propagate, ins.Route

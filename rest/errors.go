@@ -2,6 +2,7 @@ package rest
 
 import (
 	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -20,16 +21,52 @@ func (e httpStatusError) HTTPStatus() int { return int(e) }
 // uses Options.ErrorBody when set and RFC 9457 problem details otherwise, so
 // handlers and middleware around the gateway can answer in the same format.
 // Call it before the response is committed.
+//
+// WriteError logs err with the logger of Options.RPC, slog.Default when it
+// is nil, as trans.HandlerFunc does: at level Error for a 5xx status and at
+// level Debug otherwise. A record holds the HTTP method, the path template
+// of the matched binding, the status and err, never the request body or
+// its headers. A server-streaming error after the response has started is
+// logged the same way.
 func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	httpCode, contentType, body, ok := g.renderError(r, err)
 	if !ok {
 		return
 	}
+	g.logError(r, httpCode, err)
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(httpCode)
 	_, _ = w.Write(append(body, '\n'))
+}
+
+// routeKey is the context key of the matched binding's path template.
+type routeKey struct{}
+
+// logError records an error the gateway answers with.
+func (g *Gateway) logError(r *http.Request, status int, err error) {
+	logger := slog.Default()
+	if g != nil && g.opts.RPC.Logger != nil {
+		logger = g.opts.RPC.Logger
+	}
+	level := slog.LevelDebug
+	if status >= 500 {
+		level = slog.LevelError
+	}
+	if r == nil {
+		r = &http.Request{} // WriteError tolerates a missing request.
+	}
+	ctx := r.Context()
+	if !logger.Enabled(ctx, level) {
+		return
+	}
+	attrs := []slog.Attr{slog.String("method", r.Method)}
+	if template, ok := ctx.Value(routeKey{}).(string); ok {
+		attrs = append(attrs, slog.String("route", template))
+	}
+	attrs = append(attrs, slog.Int("status", status), slog.Any("error", err))
+	logger.LogAttrs(ctx, level, "http gateway error", attrs...)
 }
 
 // renderError returns false when err does not represent a failure.

@@ -105,7 +105,9 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 				// as if it were complete.
 				panic(http.ErrAbortHandler)
 			default:
-				if _, _, body, ok := g.renderError(r, g.streamError(err, stream.Trailer())); ok {
+				err = g.streamError(err, stream.Trailer())
+				if httpCode, _, body, ok := g.renderError(r, err); ok {
+					g.logError(r, httpCode, err)
 					_ = out.line(`{"error":`, body)
 				}
 			}

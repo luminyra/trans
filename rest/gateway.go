@@ -51,7 +51,8 @@ type WebSocketServer interface {
 // Options configures a gateway.
 type Options struct {
 	// RPC holds the interceptors and stats handlers for in-process calls.
-	// Mount replaces it with the endpoint's options.
+	// Its Logger also records the errors the gateway answers with; see
+	// [Gateway.WriteError]. Mount replaces it with the endpoint's options.
 	RPC rpc.Options
 
 	// Conn is the connection browser bindings call through, for example to
