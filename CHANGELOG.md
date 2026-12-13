@@ -88,6 +88,13 @@ names the module it affects when that is not the root module.
 - Path fields are checked with `route.CheckPathField`, as `rest` checks them at registration: well-known value types such as `google.protobuf.Timestamp` are now accepted, and the errors name the rule.
 - **Breaking:** generated `Register<Service>Trans` functions report a nil implementation as `rest: nil implementation for <service>` instead of `trans: ...`. Regenerate committed code.
 
+### Planned for sse
+
+- With a nil `onError`, an error before the response starts that has an `HTTPStatus() int` method returning a 4xx or 5xx status responds with that status and the matching code, a subscription canceled by `Shutdown` or by the client before it started with 503, and other errors with 500. `Server.Logger` records the errors that respond with a 5xx status. Previously every such error was an unlogged 500.
+- A `ResponseWriter` that does not support write deadlines, such as `httptest.ResponseRecorder` or a middleware wrapper without `Unwrap`, streams without a deadline per frame. Previously the subscription failed with 500.
+- After a stream that started, `Serve` leaves a write deadline of `WriteTimeout` for the writes net/http makes after it returns, such as the final chunk. Previously the last frame cleared every deadline, including `http.Server.WriteTimeout`.
+- The response sets `X-Accel-Buffering: no`, so nginx forwards events and heartbeats without buffering them.
+
 ## [rest 0.1.2] - 2026-12-10
 
 Released as `rest/v0.1.2`.

@@ -35,7 +35,9 @@ type Server struct {
 	// HeartbeatInterval is the idle time between comment frames on an open
 	// stream. Zero uses 15 seconds. A negative value disables heartbeats.
 	HeartbeatInterval time.Duration
-	// Logger receives errors after the stream starts. Nil uses slog.Default.
+	// Logger receives the errors that end a stream after it starts, and
+	// those that fail it with a 5xx status before it starts when onError is
+	// nil. Nil uses slog.Default.
 	Logger   *slog.Logger
 	mu       sync.Mutex
 	active   map[*subscription]struct{}
@@ -54,7 +56,10 @@ type Emitter = func(id string, data []byte) error
 // with a comment after InitialResponseDelay, then receives periodic comments
 // while idle. An error before the response starts, including the 503 for a
 // subscription that arrives during Shutdown, is passed to onError; nil writes
-// RFC 9457 problem details. Rejections have an HTTPStatus() int method. Once
+// RFC 9457 problem details. Rejections have an HTTPStatus() int method. With
+// a nil onError, an error with such a method that returns a 4xx or 5xx status
+// responds with that status, a subscription canceled by Shutdown or by the
+// client with 503, and any other error with 500, which is logged. Once
 // streaming starts, errors end the response.
 // The request context carries outgoing metadata.
 func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.Context, Emitter) error, onError func(http.ResponseWriter, *http.Request, error)) {
@@ -122,10 +127,13 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := controller.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		// A writer without deadlines, such as httptest.ResponseRecorder or a
+		// wrapper without Unwrap, still streams, with no time limit per frame.
+		if err := controller.SetWriteDeadline(time.Now().Add(timeout)); err == nil {
+			defer controller.SetWriteDeadline(time.Time{})
+		} else if !errors.Is(err, http.ErrNotSupported) {
 			return err
 		}
-		defer controller.SetWriteDeadline(time.Time{})
 		if !committed {
 			headers(w)
 			committed = true
@@ -204,14 +212,18 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.
 	if commentErr != nil {
 		err = commentErr
 	}
+	logger := s.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if committed {
 		if err != nil && (commentErr != nil || ctx.Err() == nil) {
-			logger := s.Logger
-			if logger == nil {
-				logger = slog.Default()
-			}
 			logger.ErrorContext(ctx, "SSE subscription ended", "error", err)
 		}
+		// Each frame cleared its write deadline. Bound the writes net/http
+		// makes after Serve returns, such as the final chunk, so that a peer
+		// that stopped reading cannot hold the connection.
+		_ = controller.SetWriteDeadline(time.Now().Add(timeout))
 		return
 	}
 	if err == nil {
@@ -223,7 +235,54 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, run func(context.
 		onError(w, r, err)
 		return
 	}
+	if coded, ok := errors.AsType[interface {
+		error
+		HTTPStatus() int
+	}](err); ok {
+		if status := coded.HTTPStatus(); status >= 400 && status < 600 {
+			if status >= 500 {
+				logger.ErrorContext(ctx, "SSE subscription failed", "error", err, "status", status)
+			}
+			writeProblem(w, status, problemCode(status))
+			return
+		}
+	}
+	if ctx.Err() != nil {
+		// Shutdown or the client canceled the subscription before it started.
+		writeProblem(w, http.StatusServiceUnavailable, "UNAVAILABLE")
+		return
+	}
+	logger.ErrorContext(ctx, "SSE subscription failed", "error", err, "status", http.StatusInternalServerError)
 	writeProblem(w, http.StatusInternalServerError, "INTERNAL")
+}
+
+// problemCode returns the gRPC code name that the trans gateway uses for an
+// HTTP error status.
+func problemCode(status int) string {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnsupportedMediaType:
+		return "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		return "UNAUTHENTICATED"
+	case http.StatusForbidden:
+		return "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusConflict:
+		return "ABORTED"
+	case http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return "UNIMPLEMENTED"
+	case http.StatusRequestEntityTooLarge, http.StatusTooManyRequests:
+		return "RESOURCE_EXHAUSTED"
+	case http.StatusServiceUnavailable:
+		return "UNAVAILABLE"
+	case http.StatusGatewayTimeout:
+		return "DEADLINE_EXCEEDED"
+	}
+	if status < 500 {
+		return "INVALID_ARGUMENT"
+	}
+	return "INTERNAL"
 }
 
 // statusError is a rejection with an HTTP status.
@@ -273,9 +332,12 @@ func appendEvent(b []byte, id string, data []byte) []byte {
 	return append(b, '\n')
 }
 
+// headers sets the stream's response headers. X-Accel-Buffering stops nginx
+// from buffering the events, as it does for proxied responses by default.
 func headers(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 }
 
 func splitLine(data []byte) (line, rest []byte, more bool) {

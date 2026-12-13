@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -127,7 +128,7 @@ func (w failingWriter) Write(p []byte) (int, error) {
 func (w failingWriter) FlushError() error { return w.flushErr }
 
 func TestStreamErrors(t *testing.T) {
-	var s Server
+	s := Server{Logger: slog.New(slog.DiscardHandler)}
 	r := httptest.NewRequest("GET", "/events", nil)
 	writeFail := errors.New("write failed")
 	for _, tc := range []struct {
@@ -136,7 +137,6 @@ func TestStreamErrors(t *testing.T) {
 		newWriter  func(*httptest.ResponseRecorder) http.ResponseWriter
 		wantStatus int
 	}{
-		{"unsupported deadline", "", nil, func(w *httptest.ResponseRecorder) http.ResponseWriter { return w }, 500},
 		{"id injection", "bad\n", nil, func(w *httptest.ResponseRecorder) http.ResponseWriter { return w }, 500},
 		{"invalid utf8", "", []byte{0xff}, func(w *httptest.ResponseRecorder) http.ResponseWriter { return w }, 500},
 		{"write error", "e", nil, func(w *httptest.ResponseRecorder) http.ResponseWriter {
@@ -160,7 +160,6 @@ func TestStreamErrors(t *testing.T) {
 			}
 		})
 	}
-	s.Logger = slog.New(slog.DiscardHandler)
 	rw := httptest.NewRecorder()
 	s.Serve(rw, r, func(context.Context, Emitter) error { return writeFail }, func(w http.ResponseWriter, _ *http.Request, err error) {
 		if err != writeFail {
@@ -399,3 +398,90 @@ type recordingWriter struct {
 }
 
 func (w *recordingWriter) Write(p []byte) (int, error) { return w.out.Write(p) }
+
+// deadlineWriter records the write deadlines that Serve sets.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	deadlines *[]time.Time
+}
+
+func (w deadlineWriter) SetWriteDeadline(t time.Time) error {
+	*w.deadlines = append(*w.deadlines, t)
+	return nil
+}
+
+func TestWriterWithoutDeadlines(t *testing.T) {
+	// httptest.ResponseRecorder supports neither deadlines nor Unwrap.
+	var s Server
+	rw := httptest.NewRecorder()
+	s.Serve(rw, httptest.NewRequest("GET", "/events", nil), func(_ context.Context, send Emitter) error {
+		return send("1", []byte("hello"))
+	}, nil)
+	if rw.Code != 200 || rw.Body.String() != "id: 1\ndata: hello\n\n" || rw.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("response %d %v %q", rw.Code, rw.Header(), rw.Body)
+	}
+}
+
+func TestFinalWriteDeadline(t *testing.T) {
+	var deadlines []time.Time
+	s := Server{WriteTimeout: time.Minute}
+	s.Serve(deadlineWriter{httptest.NewRecorder(), &deadlines}, httptest.NewRequest("GET", "/events", nil), func(_ context.Context, send Emitter) error {
+		return send("", []byte("x"))
+	}, nil)
+	// One deadline for the frame, cleared after it, then one for the writes
+	// net/http makes after Serve returns.
+	if len(deadlines) != 3 || deadlines[1] != (time.Time{}) || time.Until(deadlines[2]) < 50*time.Second {
+		t.Fatalf("deadlines %v", deadlines)
+	}
+}
+
+type statusErr int
+
+func (e statusErr) Error() string   { return "private detail" }
+func (e statusErr) HTTPStatus() int { return int(e) }
+
+func TestErrorBeforeResponse(t *testing.T) {
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		status int
+		code   string
+		logged bool
+	}{
+		{"internal", context.Background(), errors.New("private detail"), 500, "INTERNAL", true},
+		{"not found", context.Background(), fmt.Errorf("load: %w", statusErr(404)), 404, "NOT_FOUND", false},
+		{"unavailable", context.Background(), statusErr(502), 502, "INTERNAL", true},
+		{"invalid status", context.Background(), statusErr(200), 500, "INTERNAL", true},
+		{"canceled", canceled, context.Canceled, 503, "UNAVAILABLE", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			s := Server{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			rw := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(tc.ctx, "GET", "/events", nil)
+			s.Serve(rw, r, func(context.Context, Emitter) error { return tc.err }, nil)
+			body := rw.Body.String()
+			if rw.Code != tc.status || !strings.Contains(body, `"code":"`+tc.code+`"`) || strings.Contains(body, "private") {
+				t.Fatalf("response %d %s", rw.Code, body)
+			}
+			if logged := strings.Contains(logs.String(), "private detail"); logged != tc.logged {
+				t.Fatalf("logged = %t: %s", logged, logs.String())
+			}
+		})
+	}
+}
+
+func TestProblemCode(t *testing.T) {
+	for status, code := range map[int]string{
+		400: "INVALID_ARGUMENT", 415: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED",
+		404: "NOT_FOUND", 409: "ABORTED", 405: "UNIMPLEMENTED", 501: "UNIMPLEMENTED", 413: "RESOURCE_EXHAUSTED",
+		429: "RESOURCE_EXHAUSTED", 503: "UNAVAILABLE", 504: "DEADLINE_EXCEEDED", 418: "INVALID_ARGUMENT", 500: "INTERNAL",
+	} {
+		if got := problemCode(status); got != code {
+			t.Errorf("problemCode(%d) = %s, want %s", status, got, code)
+		}
+	}
+}

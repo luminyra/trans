@@ -663,7 +663,7 @@ mux.HandleFunc("GET /v1/orders/{id}/events", func(w http.ResponseWriter, r *http
 })
 ```
 
-`Serve` waits up to 250 ms for the first event before committing the response, so an error returned early still reaches the client as an HTTP error: pass an `onError` function to write it, or `nil` for problem details. A subscription rejected during shutdown reaches `onError` as an error with an `HTTPStatus()` method. After that, `Serve` sends heartbeat comments while the stream is idle and cancels `ctx` when the client goes away. The [example](sse/example_test.go) runs a complete stream.
+`Serve` waits up to 250 ms for the first event before committing the response, so an error returned early still reaches the client as an HTTP error: pass an `onError` function to write it, or `nil` for problem details. A subscription rejected during shutdown reaches `onError` as an error with an `HTTPStatus()` method. With `nil`, an error with an `HTTPStatus()` method gets that status and any other error 500, which `sse.Server.Logger` records. After that, `Serve` sends heartbeat comments while the stream is idle and cancels `ctx` when the client goes away. The [example](sse/example_test.go) runs a complete stream.
 
 ### WebSocket
 
@@ -693,8 +693,7 @@ correlate logs with traces on these routes, wrap the router with
 - **Cross-origin requests.** Before routing, the gateway runs `http.CrossOriginProtection` and answers 403 to a cross-origin browser request with an unsafe method, so forms and `no-cors` requests from other sites do not reach the RPC, even one without a body. Set `Options.CrossOrigin` to trust other origins, or `Options.AllowCrossOrigin` when every request carries a bearer token instead of cookies.
 - **Panics.** `NewEndpoint`, `Options.ServerOptions` and in-process calls recover a panicking handler, fail only that RPC with `INTERNAL`, and log the panic and stack with `slog.Default()`.
 - **JSON.** HTTP, SSE and WebSocket use the same ProtoJSON options: responses include fields with default values and requests ignore unknown fields.
-- **SSE.** A stream waits up to 250 ms (`sse.Server.InitialResponseDelay`) for the first event or an error before committing the response, and sends a `:` heartbeat after 15 s of silence (`HeartbeatInterval`). Errors after the stream starts end it.
-- **WebSocket.** The server pings every 30 s (`ws.Server.PingInterval`) so proxies keep idle sessions open, and closes with 1001 a session that sends neither a message nor a pong for twice that time (`ReadTimeout`). When the inbound queue is full, reading pauses for up to 250 ms (`ws.Server.QueueWait`) before closing with 1013. A `Stream` that implements `ws.BinaryStream` (a `Binary() bool` method returning true) exchanges binary messages, and a `Send` error that implements `ws.CloseCoder` with code 1007 closes the session with 1007. An empty text message half-closes the upstream with `CloseSend`; the connection closes with 1000 once the RPC returns.
+- **SSE.** A stream waits up to 250 ms (`sse.Server.InitialResponseDelay`) for the first event or an error before committing the response, and sends a `:` heartbeat after 15 s of silence (`HeartbeatInterval`). Errors after the stream starts end it. The response sets `X-Accel-Buffering: no`, so nginx forwards each event without buffering.
 - **Your responsibilities.** The application owns listeners, authentication and authorization. Unary calls pass through unary interceptors, streams through stream interceptors. Browsers' `EventSource` and `WebSocket` cannot set headers, so authenticate them with cookies or similar at the HTTP entry.
 
 ## Performance
