@@ -70,6 +70,11 @@ names the module it affects when that is not the root module.
 
 - Added `trans/v1/access.proto` and the `(trans.v1.access)` method option for public, authenticated, and scope-restricted methods.
 - Access compatibility tests require `rpc` v0.3.0.
+- `protoc-gen-go-trans` reports routes of one file that conflict with the same HTTP method, as `Register` would, naming both RPCs, instead of generating code whose registration fails at startup. Routes in different files are still checked by `Register`.
+- `protoc-gen-go-trans` rejects a `custom` HTTP pattern whose `kind` is `*` or not uppercase. Previously it generated routes that never matched.
+- `trans.v1.sse` accepts the path templates that `rest.SSE` does, such as `/orders/{id}:watch`, `{name=shelves/*}` and wildcards, as long as each variable is a scalar request field, and `resume_field` may be a dotted path. `trans.v1.ws` paths stay static.
+- The check for conflicting routes within one file uses `route.Template.Conflicts`, the rule of `rest.Gateway.Register`, so a more specific route, such as `GET /orders/current` next to `GET /orders/{id}`, and a route with a custom verb next to one without, no longer fail generation.
+- Path fields are checked with `route.CheckPathField`, as `rest` checks them at registration: well-known value types such as `google.protobuf.Timestamp` are now accepted, and the errors name the rule.
 - **Breaking:** generated `Register<Service>Trans` functions report a nil implementation as `rest: nil implementation for <service>` instead of `trans: ...`. Regenerate committed code.
 
 ## [rest 0.1.2] - 2026-12-10

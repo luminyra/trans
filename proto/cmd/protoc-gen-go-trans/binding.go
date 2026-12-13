@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/luminyra/trans/proto/internal/fieldpath"
@@ -118,44 +119,58 @@ func (b *binding) readHTTP(rule *annotations.HttpRule) error {
 // bound reports whether the RPC has any browser binding.
 func (b binding) bound() bool { return len(b.http) > 0 || b.stream != nil }
 
-func (b binding) checkStreamPath(r routeSpec) error {
-	var resume *protogen.Field
-	if name := b.sse.GetResumeField(); name != "" {
-		var err error
-		if resume, err = stringField(b.method.Input, name); err != nil {
-			return fmt.Errorf("resume_field: %w", err)
-		}
+// routes returns every route of the binding.
+func (b binding) routes() []routeSpec {
+	if b.stream == nil {
+		return b.http
 	}
-	if strings.Contains(r.path, "*") {
-		return fmt.Errorf("unsupported wildcard in stream route %q", r.path)
+	return append(b.http[:len(b.http):len(b.http)], *b.stream)
+}
+
+// checkStreamPath checks a stream route as rest checks it at registration:
+// an SSE path binds request fields as HTTP paths do, and
+// a WebSocket path is static, since its RPC starts without a request.
+func (b binding) checkStreamPath(r routeSpec) error {
+	if b.ws != nil {
+		if strings.Contains(r.path, "*") || len(r.pattern.Fields()) > 0 {
+			return fmt.Errorf("unsupported variable in WebSocket route %q", r.path)
+		}
+		return nil
+	}
+	var resume []protoreflect.FieldDescriptor
+	if name := b.sse.GetResumeField(); name != "" {
+		resume = fieldpath.Lookup(b.method.Input.Desc, name)
+		if !stringPath(resume) {
+			return fmt.Errorf("resume_field: %s.%s must be a singular string field", b.method.Input.Desc.FullName(), name)
+		}
 	}
 	for _, name := range r.pattern.Fields() {
-		if b.sse == nil || !strings.Contains(r.path+"/", "/{"+name+"}/") {
-			return fmt.Errorf("unsupported stream route variable %q in %q", name, r.path)
-		}
 		fields := fieldpath.Lookup(b.method.Input.Desc, name)
-		if !scalarPath(fields) {
-			return fmt.Errorf("path field %q must be a scalar request field on %s", name, b.method.Input.Desc.FullName())
+		if err := route.CheckPathField(fields); err != nil {
+			return fmt.Errorf("path field %q on %s: %w", name, b.method.Input.Desc.FullName(), err)
 		}
-		if resume != nil && len(fields) == 1 && fields[0] == resume.Desc {
+		if slices.Equal(fields, resume) {
 			return fmt.Errorf("duplicate binding for path field %q", name)
 		}
 	}
 	return nil
 }
 
-func scalarPath(fields []protoreflect.FieldDescriptor) bool {
+// stringPath reports whether a field path ends in a singular string field.
+func stringPath(fields []protoreflect.FieldDescriptor) bool {
 	if len(fields) == 0 {
 		return false
 	}
 	f := fields[len(fields)-1]
-	return !f.IsList() && !f.IsMap() && f.Message() == nil
+	return !f.IsList() && !f.IsMap() && f.Kind() == protoreflect.StringKind
 }
 
+// validateHTTPFields checks the fields of an HTTP route with the rules
+// that rest applies when it registers the binding.
 func validateHTTPFields(method *protogen.Method, r routeSpec) error {
 	for _, name := range r.pattern.Fields() {
-		if !scalarPath(fieldpath.Lookup(method.Input.Desc, name)) {
-			return fmt.Errorf("path field %q must be a scalar request field", name)
+		if err := route.CheckPathField(fieldpath.Lookup(method.Input.Desc, name)); err != nil {
+			return fmt.Errorf("path field %q: %w", name, err)
 		}
 	}
 	if r.body != "" && r.body != "*" && fieldpath.Lookup(method.Input.Desc, r.body) == nil {
@@ -189,8 +204,15 @@ func httpRoute(rule *annotations.HttpRule) (routeSpec, error) {
 		return newRoute("PATCH", p.Patch)
 	case *annotations.HttpRule_Custom:
 		method := p.Custom.GetKind()
-		if _, err := http.NewRequest(method, "/", nil); err != nil || method == "" {
+		switch _, err := http.NewRequest(method, "/", nil); {
+		case method == "*":
+			// The gateway matches one method per route.
+			return routeSpec{}, errors.New(`custom HTTP method "*" is not supported; declare each method`)
+		case err != nil || method == "":
 			return routeSpec{}, fmt.Errorf("invalid custom HTTP method %q", method)
+		case method != strings.ToUpper(method):
+			// HTTP methods are case-sensitive; the gateway compares them exactly.
+			return routeSpec{}, fmt.Errorf("custom HTTP method %q must be uppercase", method)
 		}
 		return newRoute(method, p.Custom.GetPath())
 	default:

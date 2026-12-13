@@ -28,6 +28,15 @@ func generate(plugin *protogen.Plugin) error {
 		g.P("// source: ", file.Desc.Path())
 		g.P()
 		g.P("package ", file.GoPackageName)
+		// A gateway rejects conflicting routes when it registers them, by
+		// the rule of route.Template.Conflicts: overlapping routes where
+		// neither is more specific. Report those within one file now;
+		// others only meet at run time.
+		type declared struct {
+			route routeSpec
+			where string
+		}
+		var routes []declared
 		for _, service := range file.Services {
 			bindings := make([]binding, 0, len(service.Methods))
 			for _, method := range service.Methods {
@@ -37,9 +46,18 @@ func generate(plugin *protogen.Plugin) error {
 				if err != nil {
 					return fmt.Errorf("%s: %w", where, err)
 				}
-				if b.bound() {
-					bindings = append(bindings, b)
+				if !b.bound() {
+					continue
 				}
+				for _, r := range b.routes() {
+					for _, other := range routes {
+						if r.method == other.route.method && r.pattern.Conflicts(other.route.pattern) {
+							return fmt.Errorf("%s: route %s %s conflicts with %s of %s", where, r.method, r.path, other.route.path, other.where)
+						}
+					}
+					routes = append(routes, declared{r, where})
+				}
+				bindings = append(bindings, b)
 			}
 			emitService(g, service, bindings)
 		}

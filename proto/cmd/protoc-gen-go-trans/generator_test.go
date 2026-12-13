@@ -34,6 +34,10 @@ func get(path string) *annotations.HttpRule {
 	return &annotations.HttpRule{Pattern: &annotations.HttpRule_Get{Get: path}}
 }
 
+func custom(kind, path string) *annotations.HttpRule {
+	return &annotations.HttpRule{Pattern: &annotations.HttpRule_Custom{Custom: &annotations.CustomHttpPattern{Kind: kind, Path: path}}}
+}
+
 func post(path, body string) *annotations.HttpRule {
 	return &annotations.HttpRule{Pattern: &annotations.HttpRule_Post{Post: path}, Body: body}
 }
@@ -104,6 +108,13 @@ func TestGenerate(t *testing.T) {
 			`rest.WebSocket("GET /chat", client.Chat)`,
 		}, nil},
 		{"sse", []*descriptorpb.MethodDescriptorProto{rpc("Watch", false, true, &transv1.SSEBinding{Path: "/events"})}, []string{`rest.SSE("GET /events", client.Watch, nil)`}, []string{"rest.Unary(", "rest.WebSocket("}},
+		{"sse templates", []*descriptorpb.MethodDescriptorProto{
+			rpc("Watch", false, true, &transv1.SSEBinding{Path: "/orders/{id}:watch", ResumeField: "payload_info.after_id"}),
+			rpc("Tail", false, true, &transv1.SSEBinding{Path: "/v1/{id=shelves/*}/events/*"}),
+		}, []string{
+			`rest.SSE("GET /orders/{id}:watch", client.Watch, nil, rest.Resume("payload_info.after_id"))`,
+			`rest.SSE("GET /v1/{id=shelves/*}/events/*", client.Tail, nil)`,
+		}, nil},
 		{"stream", []*descriptorpb.MethodDescriptorProto{watch, chat}, []string{"client.Watch", "client.Chat"}, []string{"rest.Unary("}},
 		{"http streams", []*descriptorpb.MethodDescriptorProto{
 			rpc("Tail", false, true, get("/orders/{id}/log"), &transv1.SSEBinding{Path: "/orders/{id}/log/events"}),
@@ -162,10 +173,17 @@ func TestRejectBindings(t *testing.T) {
 		{"sse ws", false, true, []proto.Message{sse, ws}, "choose one"},
 		{"bad path", true, true, []proto.Message{&transv1.WebSocketBinding{Path: "missing-slash"}}, "leading /"},
 		{"ws dynamic", true, true, []proto.Message{&transv1.WebSocketBinding{Path: "/ws/{id}"}}, "unsupported"},
-		{"wildcard", false, true, []proto.Message{&transv1.SSEBinding{Path: "/*"}}, "unsupported"},
-		{"explicit template", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id=orders}"}}, "unsupported"},
-		{"no path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{other}"}}, "scalar request field"},
-		{"repeated path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{tags}"}}, "scalar request field"},
+		{"ws wildcard", true, true, []proto.Message{&transv1.WebSocketBinding{Path: "/ws/*"}}, "unsupported"},
+		{"message path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{payload_info}"}}, "well-known value type"},
+		{"cursor not string", false, true, []proto.Message{&transv1.SSEBinding{Path: "/", ResumeField: "count"}}, "resume_field"},
+		{"cursor unknown", false, true, []proto.Message{&transv1.SSEBinding{Path: "/", ResumeField: "payload_info.missing"}}, "resume_field"},
+		{"nested cursor in path", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{payloadInfo.id}", ResumeField: "payload_info.id"}}, "duplicate"},
+		{"overlapping routes", false, true, []proto.Message{get("/orders/{id}/events"), &transv1.SSEBinding{Path: "/orders/{id}/events"}}, "conflicts with"},
+		{"custom any method", false, false, []proto.Message{custom("*", "/x")}, `"*" is not supported`},
+		{"custom lowercase method", false, false, []proto.Message{custom("get", "/x")}, "must be uppercase"},
+		{"custom invalid method", false, false, []proto.Message{custom("BAD METHOD", "/x")}, "invalid custom HTTP method"},
+		{"no path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{other}"}}, "unknown field"},
+		{"repeated path field", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{tags}"}}, "must not be repeated"},
 		{"duplicate", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id}/{id}"}}, "duplicate"},
 		{"cursor in path", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{id}", ResumeField: "id"}}, "duplicate"},
 		{"cursor alias in path", false, true, []proto.Message{&transv1.SSEBinding{Path: "/{afterId}", ResumeField: "after_id"}}, "duplicate"},
@@ -215,10 +233,26 @@ func TestHTTPBindings(t *testing.T) {
 	}
 	unary := get("/orders")
 	unary.AdditionalBindings = []*annotations.HttpRule{get("/v1/{id=orders/*}/events")}
-	out, err := compile(t, rpc("List", false, false, unary), rpc("Watch", false, true, &transv1.SSEBinding{Path: "/v1/orders/{id}/events"}))
-	if err != nil || !strings.Contains(out, `rest.Unary("GET /v1/{id=orders/*}/events"`) ||
-		!strings.Contains(out, `rest.SSE("GET /v1/orders/{id}/events"`) {
-		t.Fatalf("overlapping bindings should both reach registration: %s, %v", out, err)
+	_, err := compile(t, rpc("List", false, false, unary), rpc("Watch", false, true, &transv1.SSEBinding{Path: "/v1/orders/{id}/events"}))
+	if err == nil || !strings.Contains(err.Error(), "orders.v1.OrderService.Watch") ||
+		!strings.Contains(err.Error(), "conflicts with /v1/{id=orders/*}/events of orders.v1.OrderService.List") {
+		t.Fatalf("overlapping bindings in one file: %v", err)
+	}
+	// A more specific route coexists with a general one, as at run time,
+	// and a route with a custom verb never overlaps one without.
+	for _, pair := range [][2]string{{"/orders/{id}", "/orders/current"}, {"/orders/{id}", "/orders/{id}:cancel"}} {
+		out, err := compile(t, rpc("Get", false, false, get(pair[0])), rpc("Current", false, false, get(pair[1])))
+		if err != nil || !strings.Contains(out, `"rest: nil implementation for orders.v1.OrderService"`) {
+			t.Fatalf("%s and %s: %v", pair[0], pair[1], err)
+		}
+	}
+	if _, err := compile(t, rpc("Get", false, false, get("/orders/{id}/items")), rpc("Current", false, false, get("/orders/current/{id}"))); err == nil ||
+		!strings.Contains(err.Error(), "conflicts with") {
+		t.Fatalf("ambiguous routes: %v", err)
+	}
+	// Different methods on one path do not conflict.
+	if _, err := compile(t, rpc("List", false, false, get("/orders")), rpc("Create", false, false, post("/orders", "*"))); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := compile(t, rpc("List", false, false, &annotations.HttpRule{})); err == nil {
 		t.Fatal("missing HTTP pattern accepted")
@@ -239,10 +273,10 @@ func TestHTTPBodyAndPathGeneration(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, request, response, want string
 	}{
-		{"unknown capture", "/orders/{unknown}", "", "", "scalar request field"},
-		{"repeated capture", "/orders/{tags}", "", "", "scalar request field"},
-		{"scalar parent", "/orders/{count.nested}", "", "", "scalar request field"},
-		{"repeated parent", "/orders/{tags.nested}", "", "", "scalar request field"},
+		{"unknown capture", "/orders/{unknown}", "", "", "unknown field"},
+		{"repeated capture", "/orders/{tags}", "", "", "must not be repeated"},
+		{"scalar parent", "/orders/{count.nested}", "", "", "unknown field"},
+		{"repeated parent", "/orders/{tags.nested}", "", "", "unknown field"},
 		{"unknown request body", "/orders", "unknown", "", "unknown HTTP request body"},
 		{"unknown response field", "/orders", "*", "unknown", "unknown HTTP response body"},
 	} {
