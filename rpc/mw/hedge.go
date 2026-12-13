@@ -17,8 +17,12 @@ import (
 // replies. It isolates each attempt's output and returns the winning reply,
 // response headers, trailers and peer information. Calls with custom options
 // run once because those options can carry caller-owned output pointers.
+// As with [Retry], only Unavailable is worth a backup call by default, so a
+// definite failure such as NotFound or InvalidArgument ends the hedge; set
+// h.Retryable to choose otherwise.
 func Hedge(h resil.Hedge) Client {
 	var methods methodCache
+	h.Retryable = retryable(h.Retryable)
 	return Client{Unary: func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		message, ok := reply.(proto.Message)
 		if !ok || methods.level(method) != descriptorpb.MethodOptions_NO_SIDE_EFFECTS || !grpcOptions(opts) {

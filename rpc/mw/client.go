@@ -3,7 +3,6 @@ package mw
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -34,8 +34,10 @@ func Upstream() Client {
 	return Client{Unary: outbound.Unary, Stream: outbound.Stream}
 }
 
-// Timeout sets an end-to-end deadline on calls that have none. A nonpositive
-// duration uses five seconds. A stream keeps its context until the RPC finishes.
+// Timeout sets a deadline on unary calls that have none. A nonpositive
+// duration uses five seconds. Streams are left alone, like the Default of
+// the server's [Deadline]: a subscription or a Watch may last as long as its
+// context. Give a stream a deadline through its context when it needs one.
 func Timeout(d time.Duration) Client {
 	if d <= 0 {
 		d = 5 * time.Second
@@ -49,19 +51,22 @@ func Timeout(d time.Duration) Client {
 			}
 			return invoke(ctx, method, req, reply, cc, opts...)
 		},
-		Stream: func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-			if _, ok := ctx.Deadline(); ok {
-				return streamer(ctx, desc, cc, method, opts...)
-			}
-			ctx, cancel := context.WithTimeout(ctx, d)
-			opts = append(slices.Clone(opts), grpc.OnFinish(func(error) { cancel() }))
-			stream, err := streamer(ctx, desc, cc, method, opts...)
-			if err != nil {
-				cancel()
-			}
-			return stream, err
-		},
 	}
+}
+
+// transient is the default classification of Retry and Hedge: only
+// Unavailable is worth another call. ResourceExhausted is not, because it
+// reports an overloaded server or a message that is too large.
+func transient(err error) bool { return status.Code(err) == codes.Unavailable }
+
+// retryable applies the caller's classification, or transient, and keeps
+// circuit and capacity rejections final.
+func retryable(custom func(error) bool) func(error) bool {
+	classify := custom
+	if classify == nil {
+		classify = transient
+	}
+	return func(err error) bool { return !errors.Is(err, resil.ErrRejected) && classify(err) }
 }
 
 type methodCache struct {
@@ -86,12 +91,14 @@ func (cache *methodCache) level(method string) descriptorpb.MethodOptions_Idempo
 
 // Retry retries transient failures of idempotent unary methods. Unknown method
 // descriptors, circuit rejections and errors marked with resil.Stop are final.
+// By default only Unavailable is transient; set r.Retryable to choose
+// otherwise. Retry panics if r is invalid.
 func Retry(r resil.Retry) Client {
-	var methods methodCache
-	r.Retryable = func(err error) bool {
-		code := status.Code(err)
-		return !errors.Is(err, resil.ErrRejected) && (code == codes.Unavailable || code == codes.ResourceExhausted)
+	if err := r.Validate(); err != nil {
+		panic("mw: " + err.Error())
 	}
+	var methods methodCache
+	r.Retryable = retryable(r.Retryable)
 	return Client{Unary: func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		switch methods.level(method) {
 		case descriptorpb.MethodOptions_NO_SIDE_EFFECTS, descriptorpb.MethodOptions_IDEMPOTENT:
@@ -100,10 +107,10 @@ func Retry(r resil.Retry) Client {
 		}
 		attemptOpts, finish := finishOptions(opts)
 		err := r.Do(ctx, func(ctx context.Context) error { return invoke(ctx, method, req, reply, cc, attemptOpts...) })
-		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
+		if ctxErr := ctx.Err(); ctxErr != nil && (errors.Is(err, ctxErr) || errors.Is(err, context.Cause(ctx))) {
 			// An interrupted backoff also wraps the previous attempt's status.
 			// The logical RPC stopped because its caller's context ended.
-			err = errors.Join(status.FromContextError(cause).Err(), err)
+			err = errors.Join(status.FromContextError(ctxErr).Err(), err)
 		}
 		for _, fn := range finish {
 			fn(err)
@@ -113,18 +120,29 @@ func Retry(r resil.Retry) Client {
 }
 
 // Breaker tracks dependency failures separately for each target and RPC method.
-// For streams it observes the final RPC status. Open circuits return Unavailable
-// with a CIRCUIT_OPEN ErrorInfo detail and match resil.ErrOpen.
+// By default Internal, Unknown, DeadlineExceeded and Unavailable count as
+// failures; set cfg.IsFailure to choose otherwise. A stream counts as a
+// success once it receives response headers or a message, which releases
+// a half-open probe; until then its final status counts. Breaker panics if
+// cfg is invalid. Open circuits return Unavailable
+// with a CIRCUIT_OPEN ErrorInfo detail and match resil.ErrOpen. A handler may
+// return that error: rpc.Public reports a generic Unavailable without the
+// message or the detail.
 func Breaker(cfg resil.BreakerConfig) Client {
 	type key struct{ target, method string }
 	breakers := make(map[key]*resil.Breaker)
 	var mu sync.Mutex
-	cfg.IsFailure = func(err error) bool {
-		switch status.Code(err) {
-		case codes.Internal, codes.Unknown, codes.DeadlineExceeded, codes.Unavailable:
-			return true
+	if cfg.IsFailure == nil {
+		cfg.IsFailure = func(err error) bool {
+			switch status.Code(err) {
+			case codes.Internal, codes.Unknown, codes.DeadlineExceeded, codes.Unavailable:
+				return true
+			}
+			return false
 		}
-		return false
+	}
+	if err := cfg.Validate(); err != nil {
+		panic("mw: " + err.Error())
 	}
 	lookup := func(cc *grpc.ClientConn, method string) (*resil.Breaker, error) {
 		k := key{cc.Target(), method}
@@ -159,7 +177,7 @@ func Breaker(cfg resil.BreakerConfig) Client {
 			if err != nil {
 				return nil, err
 			}
-			// Hold this admission through stream completion. Invoke downstream
+			// Hold this admission until the stream proves healthy or ends. Invoke downstream
 			// interceptors on the caller's goroutine, including their panic path.
 			admitted := make(chan struct{})
 			finished := make(chan error, 1)
@@ -200,8 +218,32 @@ func Breaker(cfg resil.BreakerConfig) Client {
 			returned = true
 			if err != nil {
 				finish(err)
+				return nil, err
 			}
-			return stream, err
+			return breakerStream{ClientStream: stream, healthy: func() { finish(nil) }}, nil
 		},
 	}
+}
+
+// breakerStream reports a stream healthy to its breaker on the first
+// response headers or message.
+type breakerStream struct {
+	grpc.ClientStream
+	healthy func()
+}
+
+func (s breakerStream) Header() (metadata.MD, error) {
+	md, err := s.ClientStream.Header()
+	if err == nil && md != nil { // nil headers mean the stream ended without any
+		s.healthy()
+	}
+	return md, err
+}
+
+func (s breakerStream) RecvMsg(m any) error {
+	err := s.ClientStream.RecvMsg(m)
+	if err == nil {
+		s.healthy()
+	}
+	return err
 }

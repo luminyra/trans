@@ -561,6 +561,7 @@ Mark the service not ready, then call `gw.Shutdown(ctx)`: new requests get 503 w
 Keep one connection per downstream service. A `disc:///` target watches the full Protobuf service name and follows changes to its instances. Standard targets such as `dns:///inventory:9090` also work. The default balancer is round-robin. Set TLS to use transport security.
 
 ```go
+// Timeout bounds unary calls; streams keep their context.
 unary, stream := mw.ClientChain(mw.PropagateOutgoing(), mw.Timeout(5*time.Second),
     mw.Retry(resil.Retry{}), mw.Breaker(resil.BreakerConfig{}))
 conn, err := rpc.Dial("disc:///inventory.v1.InventoryService", rpc.ClientOptions{
@@ -631,7 +632,7 @@ mw.MapErrors(func(err error) error {
 })
 ```
 
-Use `mw.Skip` to exempt named methods from a specific interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status. Hedging is limited to read-only unary methods. The outer client timeout covers all attempts.
+Use `mw.Skip` to exempt named methods from a specific interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status, by default only `Unavailable`; set `resil.Retry.Retryable` or `resil.Hedge.Retryable` to choose. Hedging is limited to read-only unary methods and stops at a status that is not transient. `mw.Breaker` counts `Internal`, `Unknown`, `DeadlineExceeded` and `Unavailable` unless `resil.BreakerConfig.IsFailure` is set, and counts a stream as healthy once it receives headers or a message. `mw.Retry` and `mw.Breaker` panic on an invalid configuration. The outer client timeout covers all attempts.
 
 ## Without Protobuf
 

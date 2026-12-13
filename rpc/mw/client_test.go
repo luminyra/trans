@@ -96,66 +96,45 @@ func TestBearer(t *testing.T) {
 
 func TestTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, stream := range []bool{false, true} {
-			for _, existing := range []time.Duration{0, time.Second} {
-				ctx := t.Context()
-				if existing > 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, existing)
-					defer cancel()
+		for _, existing := range []time.Duration{0, time.Second} {
+			ctx := t.Context()
+			if existing > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, existing)
+				defer cancel()
+			}
+			err := clientCall(mw.Timeout(0), false, ctx, method, nil, func(c context.Context, opts ...grpc.CallOption) error {
+				deadline, ok := c.Deadline()
+				want := existing
+				if want == 0 {
+					want = 5 * time.Second
 				}
-				var captured context.Context
-				var onFinish func(error)
-				err := clientCall(mw.Timeout(0), stream, ctx, method, nil, func(c context.Context, opts ...grpc.CallOption) error {
-					captured = c
-					for _, opt := range opts {
-						if o, ok := opt.(grpc.OnFinishCallOption); ok {
-							onFinish = o.OnFinish
-						}
-					}
-					deadline, ok := c.Deadline()
-					want := existing
-					if want == 0 {
-						want = 5 * time.Second
-					}
-					if !ok || time.Until(deadline) != want {
-						t.Fatalf("timeout %s", time.Until(deadline))
-					}
-					return nil
-				})
-				if err != nil {
-					t.Fatal(err)
+				if !ok || time.Until(deadline) != want {
+					t.Fatalf("timeout %s", time.Until(deadline))
 				}
-				if stream && existing == 0 {
-					if captured.Err() != nil || onFinish == nil {
-						t.Fatalf("stream not live: %v", captured.Err())
-					}
-					onFinish(nil)
-					if !errors.Is(captured.Err(), context.Canceled) {
-						t.Fatalf("stream finished: %v", captured.Err())
-					}
-				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
-		fail := errors.New("setup failed")
-		var captured context.Context
-		err := clientCall(mw.Timeout(time.Second), true, t.Context(), method, nil, func(c context.Context, _ ...grpc.CallOption) error { captured = c; return fail })
-		if err != fail || captured.Err() != context.Canceled {
-			t.Fatalf("stream setup: %v, %v", err, captured.Err())
-		}
 	})
+	// A stream, such as a subscription, keeps its context.
+	if m := mw.Timeout(time.Second); m.Stream != nil {
+		t.Fatal("Timeout bounds streams")
+	}
 }
 
 func TestRetryMethodAndStatus(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transient := status.Error(codes.Unavailable, "offline")
-		retry := mw.Retry(resil.Retry{Delay: time.Second, Retryable: func(error) bool { return false }})
+		retry := mw.Retry(resil.Retry{Delay: time.Second})
 		for _, tc := range []struct {
 			method   string
 			err      error
 			attempts int
 		}{
-			{method, transient, 3}, {"/mwtest.v1.Orders/Reserve", status.Error(codes.ResourceExhausted, "capacity"), 3},
+			{method, transient, 3}, {"/mwtest.v1.Orders/Reserve", status.Error(codes.ResourceExhausted, "capacity"), 1},
 			{"/mwtest.v1.Orders/Create", transient, 1}, {"/other.Service/Missing", transient, 1}, {"malformed", transient, 1},
 			{method, status.Error(codes.Internal, "internal"), 1}, {method, errors.Join(resil.ErrOpen, transient), 1}, {method, resil.Stop(transient), 1}, {method, nil, 1},
 		} {
@@ -167,6 +146,34 @@ func TestRetryMethodAndStatus(t *testing.T) {
 			}
 		}
 	})
+	// The caller's classification replaces the default one, but circuit
+	// rejections stay final.
+	synctest.Test(t, func(t *testing.T) {
+		custom := mw.Retry(resil.Retry{Delay: time.Second, Retryable: func(err error) bool { return status.Code(err) != codes.InvalidArgument }})
+		for _, tc := range []struct {
+			err      error
+			attempts int
+		}{
+			{status.Error(codes.ResourceExhausted, "capacity"), 3},
+			{status.Error(codes.Unavailable, "offline"), 3},
+			{status.Error(codes.InvalidArgument, "bad"), 1},
+			{errors.Join(resil.ErrOpen, status.Error(codes.Unavailable, "open")), 1},
+		} {
+			n := 0
+			_ = clientCall(custom, false, t.Context(), method, nil, func(context.Context, ...grpc.CallOption) error { n++; return tc.err })
+			if n != tc.attempts {
+				t.Fatalf("%v: calls %d", tc.err, n)
+			}
+		}
+	})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("invalid retry accepted")
+			}
+		}()
+		mw.Retry(resil.Retry{Attempts: -1})
+	}()
 	unary, streams := mw.ClientChain(mw.Client{}, mw.PropagateOutgoing(), mw.Retry(resil.Retry{}), mw.Hedge(resil.Hedge{}))
 	if len(unary) != 3 || len(streams) != 1 {
 		t.Fatal("incorrect chain expansion")
@@ -225,9 +232,6 @@ func TestBreaker(t *testing.T) {
 					}
 				}
 			}
-			if err := clientCall(mw.Breaker(resil.BreakerConfig{Failures: -1}), stream, t.Context(), method, cc, nil); err == nil {
-				t.Fatal("invalid breaker accepted")
-			}
 		}
 		ctx, cancel := context.WithCancel(t.Context())
 		if err := clientCall(mw.Breaker(resil.BreakerConfig{}), true, ctx, method, cc, func(context.Context, ...grpc.CallOption) error { return nil }); err != nil {
@@ -235,6 +239,21 @@ func TestBreaker(t *testing.T) {
 		}
 		cancel()
 	})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("invalid breaker accepted")
+			}
+		}()
+		mw.Breaker(resil.BreakerConfig{Failures: -1})
+	}()
+	// The caller's failure classification is kept.
+	m := mw.Breaker(resil.BreakerConfig{Failures: 1, IsFailure: func(err error) bool { return status.Code(err) == codes.NotFound }})
+	notFound := status.Error(codes.NotFound, "missing")
+	_ = clientCall(m, false, t.Context(), method, cc, func(context.Context, ...grpc.CallOption) error { return notFound })
+	if err := clientCall(m, false, t.Context(), method, cc, func(context.Context, ...grpc.CallOption) error { return nil }); !errors.Is(err, resil.ErrOpen) {
+		t.Fatalf("custom failure did not open the circuit: %v", err)
+	}
 }
 
 func TestHedge(t *testing.T) {
@@ -331,10 +350,15 @@ func TestRetryCompletesOneRPC(t *testing.T) {
 func TestBreakerSeesStatusBeforeTimeoutCleanup(t *testing.T) {
 	cc := connection(t, "passthrough:///inventory")
 	synctest.Test(t, func(t *testing.T) {
-		timeout := mw.Timeout(time.Minute)
+		// An outer interceptor that ends the stream's context when it
+		// finishes, as a per-stream timeout does.
+		timeout := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			return streamer(ctx, desc, cc, method, append(slices.Clone(opts), grpc.OnFinish(func(error) { cancel() }))...)
+		}
 		breaker := mw.Breaker(resil.BreakerConfig{Failures: 1})
 		var finish []func(error)
-		_, err := timeout.Stream(t.Context(), &grpc.StreamDesc{}, cc, method, func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		_, err := timeout(t.Context(), &grpc.StreamDesc{}, cc, method, func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 			return breaker.Stream(ctx, desc, cc, method, func(c context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
 				for _, opt := range opts {
 					if f, ok := opt.(grpc.OnFinishCallOption); ok {
@@ -391,6 +415,107 @@ func TestHedgeLeavesCustomOutputOptionWithSingleCall(t *testing.T) {
 		}, opt)
 		if err != nil || calls.Load() != 1 || !slices.Equal(header.Get("replica"), []string{"west"}) {
 			t.Fatal(err, calls.Load(), header)
+		}
+	})
+}
+
+type liveStream struct {
+	grpc.ClientStream
+	header metadata.MD
+}
+
+func (s liveStream) Header() (metadata.MD, error) { return s.header, nil }
+func (liveStream) RecvMsg(any) error              { return nil }
+
+// A long-lived stream releases the half-open probe once it receives
+// headers or a message, so other streams are admitted while it runs.
+func TestBreakerStreamProbe(t *testing.T) {
+	cc := connection(t, "passthrough:///feed")
+	for _, healthy := range []string{"header", "message"} {
+		t.Run(healthy, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := mw.Breaker(resil.BreakerConfig{Failures: 1, Cooldown: time.Second})
+				open := func(header metadata.MD, finish error) (grpc.ClientStream, error) {
+					return m.Stream(t.Context(), &grpc.StreamDesc{ServerStreams: true}, cc, method, func(_ context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+						if finish != nil {
+							for _, opt := range opts {
+								if o, ok := opt.(grpc.OnFinishCallOption); ok {
+									o.OnFinish(finish)
+								}
+							}
+						}
+						return liveStream{header: header}, nil
+					})
+				}
+				if _, err := open(nil, status.Error(codes.Unavailable, "down")); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if _, err := open(nil, nil); !errors.Is(err, resil.ErrOpen) {
+					t.Fatalf("circuit not open: %v", err)
+				}
+				time.Sleep(time.Second)
+				probe, err := open(metadata.MD{}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := open(nil, nil); !errors.Is(err, resil.ErrOpen) {
+					t.Fatalf("second probe admitted: %v", err)
+				}
+				if healthy == "header" {
+					_, err = probe.Header()
+				} else {
+					err = probe.RecvMsg(nil)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 3 {
+					if _, err := open(nil, nil); err != nil {
+						t.Fatalf("stream rejected while the probe runs: %v", err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A hedge ends on a definite failure instead of sending a backup call.
+func TestHedgeStopsOnDefiniteFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			err   error
+			calls int32
+		}{
+			{status.Error(codes.NotFound, "missing"), 1},
+			{status.Error(codes.Unavailable, "offline"), 2},
+		} {
+			var calls atomic.Int32
+			_ = mw.Hedge(resil.Hedge{Delay: time.Second}).Unary(t.Context(), method, nil, &mwtest.Order{}, nil, func(_ context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+				calls.Add(1)
+				return tc.err
+			})
+			synctest.Wait()
+			if calls.Load() != tc.calls {
+				t.Fatalf("%v: calls %d", tc.err, calls.Load())
+			}
+		}
+	})
+}
+
+// A caller that ends its context with a cause of its own gets the context's
+// status when the call reports that cause rather than ctx.Err().
+func TestRetryCanceledWithCause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		shutdown := errors.New("shutting down")
+		// An attempt that ends with the cause itself, not with ctx.Err().
+		ctx, cancel := context.WithCancelCause(t.Context())
+		err := mw.Retry(resil.Retry{Delay: time.Second}).Unary(ctx, method, nil, nil, nil, func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
+			cancel(shutdown)
+			return shutdown
+		})
+		if status.Code(err) != codes.Canceled || !errors.Is(err, shutdown) {
+			t.Fatalf("err %v", err)
 		}
 	})
 }
