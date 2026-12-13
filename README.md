@@ -548,6 +548,8 @@ incoming trace headers are forwarded. Add other headers, such as `baggage`,
 explicitly with `Options.ForwardHeaders`. `Register` rejects `grpc-` names, `-bin`
 suffixes and connection-level headers such as `Cookie` and `Host`.
 
+Handlers cannot set HTTP response headers by default: response metadata stays inside gRPC. List the keys that may reach browsers in `Options.ResponseHeaders`, such as `[]string{"Location", "ETag", "Set-Cookie"}`, and set them with `grpc.SetHeader` (or `grpc.SetTrailer` before returning an error). `Unary`, `ServerStream` and `ClientStream` bindings copy them; `Register` rejects `grpc-` and `-bin` keys, connection-level headers and the framing headers the gateway writes itself.
+
 The gateway logs each error it answers with through the logger of its `rpc.Options` (`ServerOptions.Logger` for `rest.Server`, otherwise `slog.Default`): at level Error for 5xx and Debug for 4xx, with the method, the binding's path template, the status and the error, never the body or headers.
 
 ### Limit requests

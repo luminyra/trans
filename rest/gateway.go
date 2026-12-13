@@ -89,6 +89,14 @@ type Options struct {
 	// as metadata, alongside Authorization and W3C Trace Context.
 	// Register rejects reserved and connection-level headers.
 	ForwardHeaders []string
+	// ResponseHeaders lists the response metadata keys that Unary,
+	// ServerStream and ClientStream bindings copy to the HTTP response,
+	// such as "location", "etag" or "set-cookie". A handler sets them with
+	// grpc.SetHeader, or grpc.SetTrailer on an error. Metadata not listed
+	// never reaches the browser. Nil copies none. New rejects reserved,
+	// connection-level and framing headers, such as grpc-* keys, binary
+	// -bin keys, Content-Type and Content-Length; Register reports it.
+	ResponseHeaders []string
 	// Propagate writes the trace context of the HTTP request's context into
 	// the RPC's metadata, so the RPC continues from the span that HTTP
 	// instrumentation started instead of from the incoming traceparent.
@@ -156,6 +164,7 @@ type Gateway struct {
 
 	crossOrigin *http.CrossOriginProtection // nil when Options.AllowCrossOrigin is set
 	forward     []forwardKey                // forwarded headers, defaults first
+	respond     []forwardKey                // response headers copied from metadata
 
 	mu       sync.Mutex // serializes Register
 	services map[string]struct{}
@@ -191,6 +200,14 @@ func New(server *grpc.Server, opts Options) *Gateway {
 		g.forward = append(g.forward, newForwardKey(h))
 	}
 	g.forward = coll.Uniq(g.forward)
+	for _, h := range opts.ResponseHeaders {
+		if err := checkResponseHeader(h); err != nil {
+			g.err = cmp.Or(g.err, err)
+			break
+		}
+		g.respond = append(g.respond, newForwardKey(h))
+	}
+	g.respond = coll.Uniq(g.respond)
 	if c, ok := g.conn.(*grpc.ClientConn); ok && c == nil {
 		g.conn = nil // a nil *grpc.ClientConn also means in-process
 	}
@@ -371,6 +388,62 @@ func checkForwardHeader(name string) error {
 		return fmt.Errorf("rest: forwarded header %q is not request metadata", name)
 	}
 	return nil
+}
+
+// checkResponseHeader rejects headers that are not valid metadata keys or
+// that the gateway or net/http manage.
+func checkResponseHeader(name string) error {
+	key := strings.ToLower(name)
+	valid := key != ""
+	for i := range len(key) {
+		c := key[i]
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.')
+	}
+	switch {
+	case !valid:
+		return fmt.Errorf("rest: invalid response header %q", name)
+	case strings.HasPrefix(key, "grpc-"), strings.HasSuffix(key, "-bin"), strings.HasPrefix(key, "proxy-"):
+		return fmt.Errorf("rest: reserved response header %q", name)
+	}
+	switch key {
+	case "connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
+		"content-type", "content-length", "content-encoding", "x-content-type-options", "date", "server", "allow":
+		return fmt.Errorf("rest: response header %q is managed by the gateway", name)
+	}
+	return nil
+}
+
+// headerOptions returns the call options that collect response metadata
+// for ResponseHeaders, or none when no header is listed.
+func (g *Gateway) headerOptions(header, trailer *metadata.MD) []grpc.CallOption {
+	opts := []grpc.CallOption{grpc.Trailer(trailer)}
+	if len(g.respond) > 0 {
+		opts = append(opts, grpc.Header(header))
+	}
+	return opts
+}
+
+// copyHeaders copies the listed response metadata to the HTTP response.
+// Values that an HTTP header cannot carry are dropped.
+func (g *Gateway) copyHeaders(w http.ResponseWriter, mds ...metadata.MD) {
+	for _, key := range g.respond {
+		for _, md := range mds {
+			for _, v := range md.Get(key.metadata) {
+				if validHeaderValue(v) {
+					w.Header().Add(key.header, v)
+				}
+			}
+		}
+	}
+}
+
+func validHeaderValue(v string) bool {
+	for i := range len(v) {
+		if c := v[i]; c < 0x20 && c != '\t' || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // Shutdown rejects new browser requests with 503, drains the SSE and

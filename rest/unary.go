@@ -189,12 +189,14 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 				g.WriteError(w, r, err)
 				return
 			}
-			var trailer metadata.MD
-			resp, err := call(g.outgoing(ctx, r), req, grpc.Trailer(&trailer))
+			var header, trailer metadata.MD
+			resp, err := call(g.outgoing(ctx, r), req, g.headerOptions(&header, &trailer)...)
 			if err != nil {
+				g.copyHeaders(w, header, trailer)
 				g.WriteError(w, r, rpc.Upstream(err, trailer))
 				return
 			}
+			g.copyHeaders(w, header)
 			rt.writeResponse(g, w, r, resp)
 		})
 }

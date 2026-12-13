@@ -68,7 +68,16 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 			}
 			// Wait for the first response, so that an early error keeps its HTTP status.
 			msg, err := stream.Recv()
+			if len(g.respond) > 0 {
+				// The first response or the end of the stream has arrived,
+				// so the header is ready.
+				header, _ := stream.Header()
+				g.copyHeaders(w, header)
+			}
 			if err != nil && !errors.Is(err, io.EOF) {
+				if len(g.respond) > 0 {
+					g.copyHeaders(w, stream.Trailer())
+				}
 				g.WriteError(w, r, g.streamError(err, stream.Trailer()))
 				return
 			}
@@ -279,6 +288,13 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 
 // finishClientStream writes the outcome of a client-streaming call.
 func (g *Gateway) finishClientStream(w http.ResponseWriter, r *http.Request, rt *httpRoute, stream grpc.ClientStream, resp proto.Message, err error) {
+	if len(g.respond) > 0 {
+		header, _ := stream.Header() // RecvMsg has returned, so the header is ready.
+		g.copyHeaders(w, header)
+		if err != nil {
+			g.copyHeaders(w, stream.Trailer())
+		}
+	}
 	if err != nil {
 		g.WriteError(w, r, rpc.Upstream(err, stream.Trailer()))
 		return

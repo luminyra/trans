@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/genproto/googleapis/api/httpbody"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -77,6 +79,12 @@ func filesTail(_ any, stream grpc.ServerStream) error {
 	}
 	for part := range strings.SplitSeq(in.Value, ",") {
 		switch part {
+		case "header":
+			_ = stream.SetHeader(metadata.Pairs("location", "/tail/1", "x-private", "secret"))
+			continue
+		case "trailer":
+			stream.SetTrailer(metadata.Pairs("retry-after", "5", "x-private", "secret"))
+			return status.Error(codes.Unavailable, "busy")
 		case "fail":
 			return status.Error(codes.NotFound, "no such part")
 		case "private":
@@ -124,6 +132,10 @@ func filesJoin(_ any, stream grpc.ServerStream) error {
 		}
 		if err != nil {
 			return err
+		}
+		if in.Value == "header" {
+			_ = stream.SetHeader(metadata.Pairs("location", "/join/1", "x-private", "secret"))
+			continue
 		}
 		if in.Value == "stop" {
 			return status.Error(codes.FailedPrecondition, "stopped early")
@@ -695,3 +707,42 @@ func TestClientStreamEndsWithHandler(t *testing.T) {
 	}
 }
 
+// ResponseHeaders copies only the listed response metadata to the browser.
+func TestResponseHeaders(t *testing.T) {
+	listed := Options{ResponseHeaders: []string{"Location", "etag", "Retry-After", "set-cookie"}}
+	g := localEchoHTTP(t, listed)
+	w := serve(g, request("GET", "/echo/response%20headers", "", ""))
+	h := w.Header()
+	if w.Code != 200 || h.Get("Location") != "/echo/1" || !slices.Equal(h.Values("Etag"), []string{`"v1"`}) ||
+		!slices.Equal(h.Values("Set-Cookie"), []string{"a=1", "b=2"}) || h.Get("X-Private") != "" {
+		t.Fatalf("unary headers %d %v", w.Code, h)
+	}
+	w = serve(g, request("GET", "/echo/failing%20headers", "", ""))
+	if h := w.Header(); w.Code != 503 || h.Get("Etag") != `"v1"` || h.Get("Retry-After") != "5" || h.Get("X-Private") != "" {
+		t.Fatalf("unary error headers %d %v", w.Code, h)
+	}
+	if h := serve(localEchoHTTP(t, Options{}), request("GET", "/echo/response%20headers", "", "")).Header(); h.Get("Location") != "" || h.Get("Etag") != "" {
+		t.Fatalf("headers copied by default: %v", h)
+	}
+
+	files := localFiles(t, listed)
+	w = serve(files, request("GET", "/tail?value=header,a", "", ""))
+	if w.Code != 200 || w.Header().Get("Location") != "/tail/1" || w.Header().Get("X-Private") != "" {
+		t.Fatalf("server stream headers %d %v", w.Code, w.Header())
+	}
+	w = serve(files, request("GET", "/tail?value=trailer", "", ""))
+	if w.Code != 503 || w.Header().Get("Retry-After") != "5" || w.Header().Get("X-Private") != "" {
+		t.Fatalf("server stream error headers %d %v", w.Code, w.Header())
+	}
+	w = serve(files, request("POST", "/join", "application/x-ndjson", "\"header\"\n\"a\"\n"))
+	if w.Code != 200 || w.Header().Get("Location") != "/join/1" || w.Header().Get("X-Private") != "" {
+		t.Fatalf("client stream headers %d %v %s", w.Code, w.Header(), w.Body)
+	}
+
+	for _, name := range []string{"grpc-status", "x-trace-bin", "Content-Type", "content-length", "Transfer-Encoding", "Connection", "bad header", ""} {
+		g := New(nil, Options{ResponseHeaders: []string{name}})
+		if err := g.Register(testService("x.Y")); err == nil || !strings.Contains(err.Error(), "response header") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+}

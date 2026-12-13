@@ -60,6 +60,14 @@ func (e *echo) unary(ctx context.Context, in *wrapperspb.StringValue) (*wrappers
 		return nil, nil
 	case "panic":
 		panic("handler bug")
+	case "response headers":
+		_ = grpc.SetHeader(ctx, metadata.Pairs("location", "/echo/1", "etag", `"v1"`, "x-private", "secret", "set-cookie", "a=1", "set-cookie", "b=2"))
+		_ = grpc.SetHeader(ctx, metadata.Pairs("etag", "bad\nvalue"))
+		return in, nil
+	case "failing headers":
+		_ = grpc.SetHeader(ctx, metadata.Pairs("etag", `"v1"`))
+		_ = grpc.SetTrailer(ctx, metadata.Pairs("retry-after", "5", "x-private", "secret"))
+		return nil, status.Error(codes.Unavailable, "busy")
 	case "ignore deadline":
 		time.Sleep(50 * time.Millisecond)
 		return in, nil
