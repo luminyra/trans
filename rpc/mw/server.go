@@ -81,8 +81,9 @@ func admit(do func(context.Context, func(context.Context) error) error) Server {
 // Authenticate verifies the Authorization metadata value and passes the
 // authenticated context to the handler. Public methods declared with
 // (trans.v1.access) and grpc.health.v1.Health methods bypass verification.
-// Errors from fn map to PermissionDenied for SEAL_FORBIDDEN and
-// Unauthenticated otherwise.
+// An error from fn with a Forbidden() bool method that returns true, such
+// as seal.ErrForbidden, maps to PermissionDenied; every other error maps to
+// Unauthenticated.
 func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
 	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
 		if accessOf(method).public {
@@ -142,11 +143,11 @@ func MapErrors(fn func(error) error) Server {
 	})
 }
 
-// This is the code of seal.ErrForbidden. RPC does not import seal.
-const sealForbidden = "SEAL_FORBIDDEN"
-
 func authenticationFailure(err error) error {
-	if code, _ := errs.Code.From(err); code == sealForbidden {
+	if f, ok := errors.AsType[interface {
+		error
+		Forbidden() bool
+	}](err); ok && f.Forbidden() {
 		return status.Error(codes.PermissionDenied, "permission denied")
 	}
 	return status.Error(codes.Unauthenticated, "unauthenticated")

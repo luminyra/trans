@@ -192,8 +192,6 @@ func TestServerCustomReadyAndClose(t *testing.T) {
 	server := NewServer(ServerOptions{
 		GRPCAddr: "127.0.0.1:0", HTTPAddr: "127.0.0.1:0",
 		Ready:             http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("custom")) }),
-		Gateway:           Options{Propagate: func(context.Context, rpc.MetadataCarrier) {}},
-		Instrumentation:   Instrumentation{Propagate: func(context.Context, rpc.MetadataCarrier) { t.Error("the gateway's own Propagate lost") }},
 		ReadHeaderTimeout: time.Second,
 	})
 	if err := server.Start(t.Context()); err != nil {
@@ -207,6 +205,25 @@ func TestServerCustomReadyAndClose(t *testing.T) {
 	}
 	if err := server.Wait(); err != nil {
 		t.Fatalf("Wait after Close: %v", err)
+	}
+}
+
+// The server sets the gateway's RPC options, Propagate and Route; setting
+// them in ServerOptions.Gateway panics instead of being ignored.
+func TestServerRejectsGatewayFieldsItSets(t *testing.T) {
+	for name, gw := range map[string]Options{
+		"RPC":       {RPC: rpc.Options{StatsHandlers: []stats.Handler{nil}}},
+		"Propagate": {Propagate: func(context.Context, rpc.MetadataCarrier) {}},
+		"Route":     {Route: func(*http.Request, string) {}},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Gateway.%s was accepted", name)
+				}
+			}()
+			NewServer(ServerOptions{GRPCAddr: "127.0.0.1:0", HTTPAddr: "127.0.0.1:0", Gateway: gw})
+		}()
 	}
 }
 

@@ -12,7 +12,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/luminyra/errs"
 	"github.com/luminyra/resil"
 	"github.com/luminyra/trans/rpc/mw"
 	"google.golang.org/grpc"
@@ -58,7 +57,7 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 				case "Bearer ok":
 					return context.WithValue(ctx, key{}, true), nil
 				case "no scope":
-					return ctx, fmt.Errorf("auth: %w", errs.New("private scope", errs.Code.Attr("SEAL_FORBIDDEN")))
+					return ctx, fmt.Errorf("auth: %w", forbiddenError{})
 				default:
 					return nil, errors.New("token diagnostics")
 				}
@@ -278,3 +277,9 @@ func TestPropagation(t *testing.T) {
 		}
 	}
 }
+
+// forbiddenError is forbidden as seal.ErrForbidden is, without seal.
+type forbiddenError struct{}
+
+func (forbiddenError) Error() string   { return "private scope" }
+func (forbiddenError) Forbidden() bool { return true }

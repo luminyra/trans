@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -26,15 +27,18 @@ type Instrumentation struct {
 	HTTP func(http.Handler) http.Handler
 	// StatsHandlers observe every RPC, native or from the gateway.
 	StatsHandlers []stats.Handler
-	// Propagate is the gateway's [Options.Propagate], unless the gateway
-	// options set their own.
+	// Propagate is the gateway's [Options.Propagate].
 	Propagate func(context.Context, rpc.MetadataCarrier)
-	// Route is the gateway's [Options.Route], unless the gateway options
-	// set their own.
+	// Route is the gateway's [Options.Route].
 	Route func(r *http.Request, template string)
 }
 
-// ServerOptions configure a [Server].
+// ServerOptions configure a [Server]. An HTTP request passes, outermost
+// first, through TrustedProxies, the /livez and /readyz probes,
+// Instrumentation.HTTP and HTTPMiddleware, and then reaches the route in
+// Handlers that matches it, or else WrapGateway and the gateway. An RPC,
+// native or from the gateway, passes through panic recovery, Deadline and
+// Middleware.
 type ServerOptions struct {
 	// GRPCAddr and HTTPAddr are the listen addresses, such as ":9090" and
 	// ":8080". Use ":0" for a free port and read it after Start.
@@ -49,8 +53,10 @@ type ServerOptions struct {
 	// Middleware runs on every RPC, the first outermost, after panic
 	// recovery and the deadline and before request validation.
 	Middleware []mw.Server
-	// Gateway configures the HTTP/JSON gateway. Its RPC field is ignored:
-	// the gateway shares the server's interceptors.
+	// Gateway configures the HTTP/JSON gateway. The server sets its RPC,
+	// Propagate and Route fields: the gateway shares the server's
+	// interceptors, and Instrumentation supplies the other two. NewServer
+	// panics if they are set here.
 	Gateway Options
 	// WrapGateway wraps the gateway alone, such as with a cross-origin
 	// policy. Health checks and Handlers are not wrapped.
@@ -100,8 +106,12 @@ type Server struct {
 	httpErr  error
 }
 
-// NewServer builds a server without listening.
+// NewServer builds a server without listening. It panics if opts.Gateway
+// sets a field that the server sets.
 func NewServer(opts ServerOptions) *Server {
+	if !reflect.ValueOf(opts.Gateway.RPC).IsZero() || opts.Gateway.Propagate != nil || opts.Gateway.Route != nil {
+		panic("rest: ServerOptions.Gateway must leave RPC, Propagate and Route to the server; use Middleware and Instrumentation")
+	}
 	ins := opts.Instrumentation
 	chain := append([]mw.Server{mw.Recover(opts.Logger), mw.Deadline(opts.Deadline)}, opts.Middleware...)
 	unary, streams := mw.ServerChain(chain...)
@@ -109,12 +119,7 @@ func NewServer(opts ServerOptions) *Server {
 		UnaryInterceptors: unary, StreamInterceptors: streams, StatsHandlers: slices.Clone(ins.StatsHandlers),
 	})
 	gwOpts := opts.Gateway
-	if gwOpts.Propagate == nil {
-		gwOpts.Propagate = ins.Propagate
-	}
-	if gwOpts.Route == nil {
-		gwOpts.Route = ins.Route
-	}
+	gwOpts.Propagate, gwOpts.Route = ins.Propagate, ins.Route
 	s := &Server{gateway: Mount(endpoint, gwOpts), endpoint: endpoint, httpAddr: opts.HTTPAddr, httpDone: make(chan struct{})}
 
 	mux := http.NewServeMux()

@@ -16,7 +16,7 @@ names the module it affects when that is not the root module.
 ### Planned for rpc/v0.3.0
 
 - Added `mw.Bearer` for unary and streaming clients and `mw.Authorize` for method-level access declarations.
-- `mw.Authenticate` bypasses verification for declared public methods and gRPC health methods. It maps `SEAL_FORBIDDEN` to `PermissionDenied`.
+- `mw.Authenticate` bypasses verification for declared public methods and gRPC health methods. It and `mw.Authorize` map an error whose `Forbidden() bool` method returns true, such as `seal.ErrForbidden`, to `PermissionDenied`.
 - `mw.Authorize` runs its check on every method that is not public, with no scopes for an empty declaration, so it also stops anonymous callers that `mw.Identify` let through.
 - Added `mw.Log`, which writes one record per finished call with its method, code, duration and the unfiltered error, at a level chosen by the code (`mw.CodeLevel` by default).
 - Added `mw.MapErrors`, which passes every error a handler returns through one function, so an API translates its domain errors into public ones in one place.
@@ -25,7 +25,7 @@ names the module it affects when that is not the root module.
 
 ### Planned for rest
 
-- Added `Server`, built with `NewServer`, which serves gRPC, the HTTP/JSON gateway and `/livez` and `/readyz` from one set of options, with panic recovery and deadlines on every RPC, HTTP middleware, and one `Instrumentation` for traces and metrics. It has the methods of an srv endpoint, so `srv.Serve` runs it.
+- Added `Server`, built with `NewServer`, which serves gRPC, the HTTP/JSON gateway and `/livez` and `/readyz` from one set of options, with panic recovery and deadlines on every RPC, HTTP middleware, and one `Instrumentation` for traces and metrics. It has the methods of an srv endpoint, so `srv.Serve` runs it. The server sets the gateway's `RPC`, `Propagate` and `Route` options itself, from `Middleware` and `Instrumentation`, and `NewServer` panics if `ServerOptions.Gateway` sets them.
 - Added `ServerOptions.TrustedProxies`, which applies `trans.TrustProxies` before all other HTTP handling.
 - A call the gateway makes in-process for an HTTP request has the client's address, from the request's `RemoteAddr`, as its gRPC peer, so interceptors find the browser's address with `peer.FromContext`. Other in-process calls keep `LocalAddr`.
 - `Server`'s `/livez` and `/readyz` bypass `HTTPMiddleware` and `Instrumentation.HTTP`, so probes leave no access log records or spans.

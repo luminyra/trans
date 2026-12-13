@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/luminyra/errs"
 	"github.com/luminyra/trans/rpc/mw"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -96,7 +95,7 @@ func TestMethodAccess(t *testing.T) {
 		{name: "empty anonymous", method: "Private", anonymous: true, code: codes.Unauthenticated, authCalls: 1},
 		{name: "all scopes", method: "Scope", scopes: []string{"orders.read", "orders.write"}, authCalls: 1},
 		{name: "forbidden", method: "Scope", scopes: []string{"orders.read", "orders.write"},
-			checkError: errs.New("private reason", errs.Code.Attr("SEAL_FORBIDDEN")), code: codes.PermissionDenied, authCalls: 1},
+			checkError: fmt.Errorf("private reason: %w", forbiddenError{}), code: codes.PermissionDenied, authCalls: 1},
 		{name: "other scope failure", method: "Scope", scopes: []string{"orders.read", "orders.write"},
 			checkError: errors.New("private reason"), code: codes.Unauthenticated, authCalls: 1},
 		{name: "merged scopes and last private", method: "Merged", scopes: []string{"first", "second"}, authCalls: 1},

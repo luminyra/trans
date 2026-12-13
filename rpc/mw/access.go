@@ -17,6 +17,9 @@ import (
 
 // Keep this field number in sync with trans/proto/trans/v1/access.proto.
 // The proto module's access compatibility test checks the extension number.
+// rpc reads the option from the wire instead of importing its generated
+// package: the proto module requires rest, which requires rpc, so the import
+// would make the modules require each other.
 const accessField = 55283
 
 type access struct {
