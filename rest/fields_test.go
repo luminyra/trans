@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -218,6 +219,25 @@ func TestIntegerTextMatchesRegexp(t *testing.T) {
 		}
 		if got, want := isJSONNumber(s), old.MatchString(s); got != want {
 			t.Errorf("isJSONNumber(%q) = %v, regexp gave %v", s, got, want)
+		}
+	}
+}
+
+// Every well-known type that route.CheckPathField accepts parses from one
+// path segment.
+func TestPathMessagesParse(t *testing.T) {
+	for name, text := range map[protoreflect.FullName]string{
+		"google.protobuf.Timestamp": "2026-12-14T00:00:00Z", "google.protobuf.Duration": "1.5s", "google.protobuf.FieldMask": "a.b,c",
+		"google.protobuf.StringValue": "x", "google.protobuf.BytesValue": "eA==", "google.protobuf.BoolValue": "true",
+		"google.protobuf.Int32Value": "-1", "google.protobuf.UInt32Value": "1", "google.protobuf.Int64Value": "-1",
+		"google.protobuf.UInt64Value": "1", "google.protobuf.FloatValue": "1.5", "google.protobuf.DoubleValue": "1.5",
+	} {
+		mt, err := protoregistry.GlobalTypes.FindMessageByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := parseMessage(text, mt.New()); err != nil {
+			t.Errorf("%s from %q: %v", name, text, err)
 		}
 	}
 }

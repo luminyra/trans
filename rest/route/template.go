@@ -1,4 +1,19 @@
 // Package route compiles and matches google.api.http path templates.
+//
+// A custom verb, such as ":cancel" in "/v1/{name=jobs/*}:cancel", is the
+// suffix of the last segment. A router that follows google.api.http keeps
+// a template without a verb from matching a path whose last segment ends
+// with a verb that some other template declares, so "/v1/jobs/7:cancel"
+// never reaches "/v1/{name=jobs/*}". [Path.HasVerb] checks for such a
+// suffix, and [Template.Overlaps] assumes this rule: a template with a verb
+// and one without never match the same path.
+//
+// Of two overlapping templates, the one that matches only a subset of the
+// other's paths is the more specific, as with http.ServeMux patterns: a
+// literal segment is more specific than a variable, and a single-segment
+// variable than a deep one. [Template.Covers] reports this relation, and
+// [Template.Conflicts] reports two templates that overlap with neither more
+// specific, which a router cannot order.
 package route
 
 import (
@@ -104,6 +119,10 @@ func Compile(path string) (Template, error) {
 // Key returns the matching shape, independent of capture names.
 func (p Template) Key() string { return "/" + strings.Join(p.segments, "/") + p.verb }
 
+// Verb returns the custom verb with its leading colon, such as ":cancel",
+// or "" without one.
+func (p Template) Verb() string { return p.verb }
+
 // Fields returns the names of fields captured by the template.
 func (p Template) Fields() []string {
 	return coll.Map(p.captures, func(c capture) string { return c.name })
@@ -140,6 +159,14 @@ func SplitPath(escaped string) (Path, bool) {
 
 // Len returns the number of segments.
 func (p Path) Len() int { return len(p.decoded) }
+
+// HasVerb reports whether the last segment ends with verb, as returned by
+// [Template.Verb], after at least one other character, so that a template
+// with that verb could match it. Verbs match the escaped segment.
+func (p Path) HasVerb(verb string) bool {
+	last := p.raw[len(p.raw)-1]
+	return verb != "" && len(last) > len(verb) && strings.HasSuffix(last, verb)
+}
 
 // Segment returns the decoded segment i.
 func (p Path) Segment(i int) string { return p.decoded[i] }
@@ -189,8 +216,16 @@ func (p Template) MatchPath(path Path) (map[string]string, bool) {
 		return path.decoded[i]
 	}
 	for i := range n {
-		if want := p.segment(i, n); want != "*" && want != segment(i) {
-			return nil, false
+		switch want := p.segment(i, n); want {
+		case "**":
+		case "*":
+			if segment(i) == "" {
+				return nil, false // A single-segment variable is never empty.
+			}
+		default:
+			if want != segment(i) {
+				return nil, false
+			}
 		}
 	}
 	if len(p.captures) == 0 {
@@ -238,15 +273,20 @@ func (p Template) segment(index, length int) string {
 	}
 	extra := length - len(p.segments)
 	if index <= p.deep+extra {
-		return "*"
+		return "**"
 	}
 	return p.segments[index-extra]
 }
 
 // Overlaps reports whether both templates can match the same request path.
-// A deep wildcard can absorb zero or more segments. Once both fixed prefixes
-// and suffixes are disjoint, increasing the length only adds wildcard pairs.
+// A template with a custom verb and one without never do: see the package
+// documentation. A deep wildcard can absorb zero or more segments. Once both
+// fixed prefixes and suffixes are disjoint, increasing the length only adds
+// wildcard pairs.
 func (p Template) Overlaps(other Template) bool {
+	if (p.verb == "") != (other.verb == "") {
+		return false
+	}
 	minimum := max(p.minLen(), other.minLen())
 	maximum := len(p.segments) + len(other.segments)
 	if p.deep < 0 {
@@ -275,15 +315,109 @@ func (p Template) Overlaps(other Template) bool {
 	return false
 }
 
+// Covers reports whether p matches every path that other matches, so that
+// other is at least as specific as p. Two templates that cover each other
+// match the same paths.
+func (p Template) Covers(other Template) bool {
+	if (p.verb == "") != (other.verb == "") {
+		return false
+	}
+	lengths := []int{len(other.segments)}
+	if other.deep >= 0 {
+		if p.deep < 0 {
+			return false // other matches paths of every length
+		}
+		// Past the fixed segments of both, a longer path only adds deep
+		// wildcard positions to both templates.
+		lengths = nil
+		for length := other.minLen(); length <= len(p.segments)+len(other.segments)+1; length++ {
+			lengths = append(lengths, length)
+		}
+	}
+	for _, length := range lengths {
+		if length < p.minLen() || p.deep < 0 && length != len(p.segments) {
+			return false
+		}
+		for i := range length {
+			wide, narrow := p.segment(i, length), other.segment(i, length)
+			if i < length-1 {
+				if !segmentCovers(wide, narrow, false) {
+					return false
+				}
+				continue
+			}
+			switch {
+			case narrow != "*" && narrow != "**":
+				// A literal last segment matches one text.
+				text := narrow + other.verb
+				if wide == "*" || wide == "**" {
+					if !wildcardMatches(wide, p.verb, text) {
+						return false
+					}
+				} else if wide+p.verb != text {
+					return false
+				}
+			case p.verb == other.verb:
+				if !segmentCovers(wide, narrow, p.verb != "") {
+					return false
+				}
+			default:
+				// other's longer verb, as in ":action:cancel" for p's
+				// ":cancel", leaves text before p's verb that only a
+				// wildcard matches.
+				if !strings.HasSuffix(other.verb, p.verb) || wide != "*" && wide != "**" {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// segmentCovers reports whether the template segment wide matches every
+// request segment that narrow matches. A deep wildcard may match an empty
+// segment, unless it ends in a verb, which needs text before it.
+func segmentCovers(wide, narrow string, verb bool) bool {
+	switch wide {
+	case "**":
+		return true
+	case "*":
+		return narrow != "**" || verb
+	default:
+		return wide == narrow
+	}
+}
+
+// Conflicts reports whether both templates can match the same path while
+// neither is more specific than the other, or while they match the same
+// paths. A router cannot choose between them.
+func (p Template) Conflicts(other Template) bool {
+	return p.Overlaps(other) && p.Covers(other) == other.Covers(p)
+}
+
+// segmentsOverlap reports whether two template segments, each with the verb
+// that follows it, can match the same request segment. A single-segment
+// wildcard needs at least one character; a deep one may match an empty
+// segment.
 func segmentsOverlap(a, av, b, bv string) bool {
+	wildA, wildB := a == "*" || a == "**", b == "*" || b == "**"
 	switch {
-	case a == "*" && b == "*":
-		return strings.HasSuffix(av, bv) || strings.HasSuffix(bv, av)
-	case a == "*":
-		return strings.HasSuffix(b+bv, av) && (av == "" || len(b+bv) > len(av))
-	case b == "*":
-		return strings.HasSuffix(a+av, bv) && (bv == "" || len(a+av) > len(bv))
+	case wildA && wildB:
+		return av == bv
+	case wildA:
+		return wildcardMatches(a, av, b+bv)
+	case wildB:
+		return wildcardMatches(b, bv, a+av)
 	default:
 		return a+av == b+bv
 	}
+}
+
+// wildcardMatches reports whether the wildcard w followed by verb matches the
+// literal segment text.
+func wildcardMatches(w, verb, text string) bool {
+	if !strings.HasSuffix(text, verb) {
+		return false
+	}
+	return len(text) > len(verb) || (w == "**" && verb == "")
 }

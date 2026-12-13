@@ -88,7 +88,7 @@ func WebSocket[In, Out any, Request Message[In], Response Message[Out]](
 	pattern string,
 	open func(context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[In, Out], error),
 ) Binding {
-	return newPatternBinding(pattern, http.MethodGet, webSocketAdapter, func(g *Gateway, w http.ResponseWriter, r *http.Request, _ map[string]string) {
+	b := newPatternBinding(pattern, http.MethodGet, webSocketAdapter, func(g *Gateway, w http.ResponseWriter, r *http.Request, _ map[string]string) {
 		binary := offersSubprotocol(r, ProtobufSubprotocol)
 		if binary {
 			w.Header().Set("Sec-WebSocket-Protocol", ProtobufSubprotocol)
@@ -104,6 +104,11 @@ func WebSocket[In, Out any, Request Message[In], Response Message[Out]](
 			return jsonStream[In, Out, Request, Response]{stream}, nil
 		}, g.WriteError)
 	})
+	if b.err == nil && len(b.pattern.Fields()) > 0 {
+		// The RPC opens before any request message, so nothing could hold them.
+		b.err = errors.New("WebSocket paths cannot have variables")
+	}
+	return b
 }
 
 // offersSubprotocol reports whether the client lists name in

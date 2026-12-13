@@ -278,7 +278,7 @@ func (g *Gateway) Register(s Service) error {
 		}
 		for _, group := range [][]Binding{current.routes, next} {
 			for _, other := range group {
-				if b.method == other.method && b.pattern.Overlaps(other.pattern) {
+				if b.method == other.method && b.pattern.Conflicts(other.pattern) {
 					return fmt.Errorf("rest: %s %s for %s conflicts with %s for %s",
 						b.method, b.path, s.Name, other.path, other.service)
 				}

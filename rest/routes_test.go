@@ -13,6 +13,7 @@ import (
 	"github.com/luminyra/trans/sse"
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -46,8 +47,8 @@ func TestRegisterIsAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	free := testRoute("GET", "/summary")
-	conflict := testRoute("GET", "/jobs/{name}")
-	if err := g.Register(testService("jobs.All", free, conflict)); err == nil {
+	conflict := testRoute("GET", "/{kind}/current")
+	if err := g.Register(testService("jobs.All", free, testRoute("GET", "/jobs/{name}"), conflict)); err == nil {
 		t.Fatal("accepted overlapping route")
 	}
 	info := server.GetServiceInfo()
@@ -78,12 +79,15 @@ func TestRegisterConflicts(t *testing.T) {
 	server := grpc.NewServer()
 	t.Cleanup(server.Stop)
 	g := New(server, Options{Conn: new(grpc.ClientConn)})
-	a := testRoute("GET", "/jobs/{id}")
-	b := testRoute("GET", "/jobs/current")
-	if err := g.Register(testService("jobs.Both", a, b)); err == nil || !strings.Contains(err.Error(), "/jobs/{id}") {
+	// Both match /jobs/current/logs, and neither is more specific.
+	a := testRoute("GET", "/jobs/{id}/logs")
+	b := testRoute("GET", "/jobs/current/{part}")
+	if err := g.Register(testService("jobs.Both", a, b)); err == nil || !strings.Contains(err.Error(), "/jobs/{id}/logs") {
 		t.Fatalf("intra-service conflict = %v", err)
+	} else if !strings.HasPrefix(err.Error(), "rest: ") {
+		t.Fatalf("error prefix: %v", err)
 	}
-	if hasService(server, "jobs.Both") || requestRoute(g, "GET", "/jobs/current").Code != 404 {
+	if hasService(server, "jobs.Both") || requestRoute(g, "GET", "/jobs/current/x").Code != 404 {
 		t.Fatal("intra-service conflict left a partial registration")
 	}
 	if err := g.Register(testService("jobs.Read", a)); err != nil {
@@ -93,8 +97,97 @@ func TestRegisterConflicts(t *testing.T) {
 		!strings.Contains(err.Error(), "jobs.Read") || !strings.Contains(err.Error(), "jobs.Current") {
 		t.Fatalf("cross-service conflict = %v", err)
 	}
-	if err := g.Register(testService("jobs.Update", testRoute("POST", "/jobs/current"))); err != nil {
+	if err := g.Register(testService("jobs.Update", testRoute("POST", "/jobs/current/{part}"))); err != nil {
 		t.Fatal(err)
+	}
+	// The same shape under another variable name is ambiguous too.
+	if err := g.Register(testService("jobs.Again", testRoute("GET", "/jobs/{name}/logs"))); err == nil {
+		t.Fatal("accepted a duplicate shape")
+	}
+}
+
+type namedRoute struct{ method, path string }
+
+// The most specific matching binding handles a request, whatever the order
+// of registration.
+func TestRouteSpecificity(t *testing.T) {
+	routes := []namedRoute{
+		{"GET", "/users/{id}"}, {"GET", "/users/me"}, {"DELETE", "/users/{id}"},
+		{"GET", "/files/{path=**}"}, {"GET", "/files/{dir}/index"}, {"GET", "/files/readme/index"},
+		{"GET", "/v1/{name=**}"}, {"GET", "/v1/items/{id}"},
+	}
+	for _, order := range [][]namedRoute{routes, reversed(routes)} {
+		server := grpc.NewServer()
+		g := New(server, Options{Conn: new(grpc.ClientConn)})
+		var bindings []Binding
+		for _, r := range order {
+			bindings = append(bindings, newBinding(r.method, r.path, noAdapter, func(_ *Gateway, w http.ResponseWriter, _ *http.Request, _ map[string]string) {
+				_, _ = w.Write([]byte(r.method + " " + r.path))
+			}))
+		}
+		if err := g.Register(testService("users.Users", bindings...)); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct{ method, path, want string }{
+			{"GET", "/users/me", "GET /users/me"},
+			{"GET", "/users/42", "GET /users/{id}"},
+			{"DELETE", "/users/me", "DELETE /users/{id}"},
+			{"HEAD", "/users/me", "GET /users/me"},
+			{"GET", "/files/a/b", "GET /files/{path=**}"},
+			{"GET", "/files/a/index", "GET /files/{dir}/index"},
+			{"GET", "/files/readme/index", "GET /files/readme/index"},
+			{"GET", "/v1/items/7", "GET /v1/items/{id}"},
+			{"GET", "/v1/items/7/x", "GET /v1/{name=**}"},
+		} {
+			w := requestRoute(g, tc.method, tc.path)
+			if w.Code != 200 || (tc.method != "HEAD" && w.Body.String() != tc.want) {
+				t.Errorf("%s %s = %d %q, want %q", tc.method, tc.path, w.Code, w.Body, tc.want)
+			}
+		}
+		if w := requestRoute(g, "POST", "/users/me"); w.Code != 405 || w.Header().Get("Allow") != "DELETE, GET, HEAD" {
+			t.Errorf("POST /users/me = %d %q", w.Code, w.Header().Get("Allow"))
+		}
+		server.Stop()
+	}
+}
+
+// A binding without a custom verb never matches a path that ends with a
+// registered verb, as google.api.http specifies.
+func TestCustomVerbRouting(t *testing.T) {
+	server := grpc.NewServer()
+	t.Cleanup(server.Stop)
+	g := New(server, Options{Conn: new(grpc.ClientConn)})
+	var bindings []Binding
+	for _, r := range []namedRoute{
+		{"POST", "/v1/items/{id}:cancel"}, {"DELETE", "/v1/items/{id}"}, {"GET", "/v1/items/{id}"},
+		{"GET", "/v1/files/{path=**}"}, {"GET", "/v1/items/{id}:download"},
+	} {
+		bindings = append(bindings, newBinding(r.method, r.path, noAdapter, func(_ *Gateway, w http.ResponseWriter, _ *http.Request, params map[string]string) {
+			_, _ = w.Write([]byte(r.path + " " + params["id"] + params["path"]))
+		}))
+	}
+	if err := g.Register(testService("items.Items", bindings...)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		code         int
+		body         string
+	}{
+		{"POST", "/v1/items/abc:cancel", 200, "/v1/items/{id}:cancel abc"},
+		{"DELETE", "/v1/items/abc:cancel", 405, ""},
+		{"GET", "/v1/items/abc:download", 200, "/v1/items/{id}:download abc"},
+		{"DELETE", "/v1/items/abc", 200, "/v1/items/{id} abc"},
+		// An unregistered verb is part of the value.
+		{"GET", "/v1/items/a:b", 200, "/v1/items/{id} a:b"},
+		// A deep variable without a verb does not take a registered one.
+		{"GET", "/v1/files/x/y:cancel", 404, ""},
+		{"GET", "/v1/files/x/y:other", 200, "/v1/files/{path=**} x/y:other"},
+	} {
+		w := requestRoute(g, tc.method, tc.path)
+		if w.Code != tc.code || (tc.code == 200 && w.Body.String() != tc.body) {
+			t.Errorf("%s %s = %d %q", tc.method, tc.path, w.Code, w.Body)
+		}
 	}
 }
 
@@ -365,3 +458,44 @@ func TestNilClientConnIsLocal(t *testing.T) {
 		t.Fatalf("Conn() = %T, want the in-process connection", g.Conn())
 	}
 }
+
+// Register rejects bindings that could never bind their path variables.
+func TestRegisterPathFieldChecks(t *testing.T) {
+	var call func(context.Context, *descriptorpb.FileDescriptorProto, ...grpc.CallOption) (*emptypb.Empty, error)
+	var open func(context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[emptypb.Empty, emptypb.Empty], error)
+	for _, tc := range []struct {
+		binding Binding
+		want    string
+	}{
+		{Unary("GET /files/{dependency}", call), "must not be repeated"},
+		{Unary("GET /files/{options.uninterpreted_option}", call), "must not be repeated"},
+		{Unary("GET /files/{options}", call), "well-known value type"},
+		{WebSocket("GET /chat/{room}", open), "cannot have variables"},
+	} {
+		g := New(nil, Options{Conn: new(grpc.ClientConn), WebSocket: shutdownWS{}})
+		if err := g.Register(testService("files.Files", tc.binding)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Register = %v, want %q", err, tc.want)
+		}
+	}
+}
+
+// A single-segment variable does not match an empty segment.
+func TestEmptySegment(t *testing.T) {
+	g := New(nil, Options{Conn: new(grpc.ClientConn)})
+	if err := g.Register(testService("items.Items", testRoute("GET", "/items/{name}"))); err != nil {
+		t.Fatal(err)
+	}
+	if w := requestRoute(g, "GET", "/items/"); w.Code != http.StatusNotFound {
+		t.Fatalf("empty variable: %d %s", w.Code, w.Body)
+	}
+	if w := requestRoute(g, "GET", "/items/a"); w.Code != 200 || w.Body.String() != "a" {
+		t.Fatalf("variable: %d %s", w.Code, w.Body)
+	}
+}
+
+func reversed[T any](s []T) []T {
+	r := slices.Clone(s)
+	slices.Reverse(r)
+	return r
+}
+

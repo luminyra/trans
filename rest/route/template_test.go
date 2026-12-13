@@ -17,11 +17,14 @@ func TestOverlappingRoutes(t *testing.T) {
 		{"empty deep capture", "/{name=jobs/**}/events", "/jobs/**/events", "/jobs/events", "/jobs/events", true},
 		{"two deep captures", "/{name=jobs/**}/events", "/jobs/**/events", "/{name=jobs/current/**}/events", "/jobs/current/**/events", true},
 		{"different deep tails", "/{name=jobs/**}/events", "/jobs/**/events", "/{name=jobs/**}/status", "/jobs/**/status", false},
-		{"capture and custom verb", "/jobs/{id}", "/jobs/*", "/jobs/{id}:cancel", "/jobs/*:cancel", true},
+		{"capture and custom verb", "/jobs/{id}", "/jobs/*", "/jobs/{id}:cancel", "/jobs/*:cancel", false},
+		{"deep capture and custom verb", "/{name=jobs/**}", "/jobs/**", "/jobs/{id}:cancel", "/jobs/*:cancel", false},
 		{"literal and custom verb", "/jobs/current:cancel", "/jobs/current:cancel", "/jobs/{id}:cancel", "/jobs/*:cancel", true},
 		{"different verbs", "/jobs/{id}:cancel", "/jobs/*:cancel", "/jobs/{id}:retry", "/jobs/*:retry", false},
 		{"multi-part verb", "/jobs/{id}:action:cancel", "/jobs/*:action:cancel", "/jobs/current:action:cancel", "/jobs/current:action:cancel", true},
 		{"deep with custom verb", "/{name=jobs/**}:watch", "/jobs/**:watch", "/jobs:watch", "/jobs:watch", true},
+		{"root and capture", "/", "/", "/{id}", "/*", false},
+		{"root and deep capture", "/", "/", "/{path=**}", "/**", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := Compile(tc.path)
@@ -54,6 +57,10 @@ func TestMatch(t *testing.T) {
 		{"/{id}:run", "/x:other", nil, false},
 		{"/{id}", "x", nil, false},
 		{"/x/{id}", "/x/x/y", nil, false},
+		{"/x/{id}", "/x/", nil, false},
+		{"/{id}", "/", nil, false},
+		{"/{name=x/*}/y", "/x//y", nil, false},
+		{"/x/{path=**}", "/x/", map[string]string{"path": ""}, true},
 	} {
 		t.Run(tc.path+" "+tc.value, func(t *testing.T) {
 			p, err := Compile(tc.path)
@@ -126,5 +133,72 @@ func TestPrefix(t *testing.T) {
 	p, ok := SplitPath("/v1/a%20b")
 	if !ok || p.Len() != 2 || p.Segment(0) != "v1" || p.Segment(1) != "a b" {
 		t.Fatalf("SplitPath = %v, %v", p, ok)
+	}
+}
+
+func TestCoversAndConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		wide, narrow      string
+		covers, conflicts bool // covers: wide covers narrow; conflicts is symmetric
+		reverse           bool // narrow covers wide
+	}{
+		{"/users/{id}", "/users/me", true, false, false},
+		{"/users/{id}", "/users/{uid}", true, true, true},
+		{"/{name=v1/**}", "/v1/items/{id}", true, false, false},
+		{"/v1/{path=**}", "/v1/{id}", true, false, false},
+		{"/a/{x}/c", "/a/b/{y}", false, true, false},
+		{"/jobs/{id}", "/jobs/{id}:cancel", false, false, false},
+		{"/jobs/{id}:cancel", "/jobs/current:cancel", true, false, false},
+		{"/jobs/{id}:cancel", "/jobs/{id}:action:cancel", true, false, false},
+		{"/jobs/current:cancel", "/jobs/{id}:action:cancel", false, false, false},
+		{"/jobs/{id}:action:cancel", "/jobs/current:action:cancel", true, false, false},
+		{"/jobs/{id}:cancel", "/jobs/x:action:cancel", true, false, false},
+		{"/jobs/{id}:action:cancel", "/jobs/{id}:cancel", false, false, true},
+		{"/{name=jobs/**}:watch", "/jobs/{id}:watch", true, false, false},
+		{"/{name=jobs/**}/events", "/jobs/events", true, false, false},
+		{"/{name=jobs/**}/events", "/{name=jobs/current/**}/events", true, false, false},
+		{"/x/{p=**}", "/x/{id}/{q=**}", true, false, false},
+		{"/x/{id}/{q=**}", "/x/{p=**}", false, false, true},
+		{"/jobs/{id}", "/users/{id}", false, false, false},
+		{"/", "/{path=**}", false, false, true},
+	} {
+		t.Run(tc.wide+" "+tc.narrow, func(t *testing.T) {
+			wide, err := Compile(tc.wide)
+			if err != nil {
+				t.Fatal(err)
+			}
+			narrow, err := Compile(tc.narrow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if wide.Covers(narrow) != tc.covers || narrow.Covers(wide) != tc.reverse {
+				t.Fatalf("covers = %t, reverse %t", wide.Covers(narrow), narrow.Covers(wide))
+			}
+			if wide.Conflicts(narrow) != tc.conflicts || narrow.Conflicts(wide) != tc.conflicts {
+				t.Fatalf("conflicts = %t", wide.Conflicts(narrow))
+			}
+		})
+	}
+}
+
+func TestPathHasVerb(t *testing.T) {
+	for _, tc := range []struct {
+		path, verb string
+		want       bool
+	}{
+		{"/jobs/7:cancel", ":cancel", true},
+		{"/jobs/:cancel", ":cancel", false},
+		{"/jobs/7", ":cancel", false},
+		{"/jobs/7:cancel", "", false},
+		{"/jobs/7:action:cancel", ":action:cancel", true},
+		{"/jobs/7%3Acancel", ":cancel", false},
+	} {
+		p, ok := SplitPath(tc.path)
+		if !ok || p.HasVerb(tc.verb) != tc.want {
+			t.Errorf("HasVerb(%s, %s) = %t", tc.path, tc.verb, !tc.want)
+		}
+	}
+	if tpl, _ := Compile("/jobs/{id}:cancel"); tpl.Verb() != ":cancel" {
+		t.Fatal(tpl.Verb())
 	}
 }

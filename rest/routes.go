@@ -36,6 +36,13 @@ func newBinding(method, path string, adapter adapterKind, handle func(*Gateway, 
 type routeTable struct {
 	routes []Binding
 	root   routeNode
+	// rank orders the routes of one method that match a common path: the
+	// more specific route has the higher rank. Register rejects routes it
+	// cannot order.
+	rank []int
+	// verbs lists the custom verbs of the routes. A route without a verb
+	// does not match a path that ends with one of them.
+	verbs []string
 }
 
 // routeNode holds the routes whose literal prefix ends at this node. A
@@ -48,6 +55,19 @@ type routeNode struct {
 
 func (t *routeTable) with(next []Binding) *routeTable {
 	table := &routeTable{routes: append(slices.Clip(t.routes), next...)}
+	table.rank = make([]int, len(table.routes))
+	for i, a := range table.routes {
+		if verb := a.pattern.Verb(); verb != "" && !slices.Contains(table.verbs, verb) {
+			table.verbs = append(table.verbs, verb)
+		}
+		for _, b := range table.routes {
+			// b covers more paths than a, so a is more specific. Routes
+			// that cover each other conflict and are never both installed.
+			if a.method == b.method && b.pattern.Covers(a.pattern) && !a.pattern.Covers(b.pattern) {
+				table.rank[i]++
+			}
+		}
+	}
 	// Registration is rare, so rebuild the index rather than share nodes.
 	for i := range table.routes {
 		n := &table.root
@@ -68,6 +88,13 @@ func (t *routeTable) with(next []Binding) *routeTable {
 }
 
 // ServeHTTP dispatches the request by its escaped path and HTTP method.
+// When several bindings of the method match, the most specific one handles
+// the request, whatever the order of registration: a literal segment wins
+// over a variable, and a single-segment variable over a deep one, so
+// "GET /users/me" wins over "GET /users/{id}" for /users/me. A binding
+// without a custom verb does not match a path whose last segment ends with
+// the verb of any binding, so "/jobs/7:cancel" reaches only bindings with
+// ":cancel", and answers 404 or 405 when none of them has the method.
 // A GET HTTP binding also answers HEAD unless a HEAD binding matches.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !g.enter() {
@@ -85,26 +112,32 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	table := g.table.Load()
 	path, ok := route.SplitPath(r.URL.EscapedPath())
 	var allowed []string
-	var head *Binding // a GET route that answers HEAD, as http.ServeMux does
-	var headParams map[string]string
+	var match, head *Binding // head is a GET route that answers HEAD, as http.ServeMux does
+	var matchParams, headParams map[string]string
+	matchRank, headRank := -1, -1
 	if ok && table != nil {
+		verbPath := slices.ContainsFunc(table.verbs, path.HasVerb)
 		for n, depth := &table.root, 0; n != nil; depth++ {
 			for _, i := range n.routes {
 				binding := &table.routes[i]
+				if verbPath && binding.pattern.Verb() == "" {
+					continue
+				}
 				params, ok := binding.pattern.MatchPath(path)
 				if !ok {
 					continue
 				}
 				if r.Method == binding.method {
-					g.route(r, binding)
-					binding.handle(g, w, r, params)
-					return
+					if table.rank[i] > matchRank {
+						match, matchParams, matchRank = binding, params, table.rank[i]
+					}
+					continue
 				}
 				allowed = append(allowed, binding.method)
 				if binding.method == http.MethodGet && binding.adapter == noAdapter {
 					allowed = append(allowed, http.MethodHead)
-					if r.Method == http.MethodHead && head == nil {
-						head, headParams = binding, params
+					if r.Method == http.MethodHead && table.rank[i] > headRank {
+						head, headParams, headRank = binding, params, table.rank[i]
 					}
 				}
 			}
@@ -114,9 +147,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n = n.children[path.Segment(depth)]
 		}
 	}
+	if match != nil {
+		g.dispatch(w, r, match, matchParams)
+		return
+	}
 	if head != nil {
-		g.route(r, head)
-		head.handle(g, w, r, headParams)
+		g.dispatch(w, r, head, headParams)
 		return
 	}
 	if len(allowed) == 0 {
@@ -128,10 +164,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.WriteError(w, r, newHTTPStatusError(http.StatusMethodNotAllowed))
 }
 
-func (g *Gateway) route(r *http.Request, b *Binding) {
+func (g *Gateway) dispatch(w http.ResponseWriter, r *http.Request, b *Binding, params map[string]string) {
 	if g.opts.Route != nil {
 		g.opts.Route(r, b.path)
 	}
+	b.handle(g, w, r, params)
 }
 
 func (g *Gateway) enter() bool {

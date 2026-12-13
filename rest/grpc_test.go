@@ -47,14 +47,13 @@ func TestBindRequest(t *testing.T) {
 		{"options=hello", "", nil, nil, codes.InvalidArgument},
 		{"bad=%xx", "", nil, nil, codes.InvalidArgument},
 		{"", "", map[string]string{"number": "NaN"}, nil, codes.InvalidArgument},
-		{"", "badfield", nil, nil, codes.Internal},
 		{"", "json_name", nil, []string{"1", "2"}, codes.InvalidArgument},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.URL.RawQuery = tc.query
 		r.Header["Last-Event-Id"] = tc.last
 		msg := new(descriptorpb.FieldDescriptorProto)
-		err := bindRequest(msg, r, tc.path, bindRule{resumeField: tc.resume})
+		err := bindRequest(msg, r, tc.path, testRule(t, msg, "", tc.resume, tc.path))
 		if code := status.Code(err); code != tc.code {
 			t.Fatalf("%+v: %v", tc, err)
 		}
@@ -66,6 +65,16 @@ func TestBindRequest(t *testing.T) {
 		}
 	}
 }
+func TestCompileRuleErrors(t *testing.T) {
+	desc := new(descriptorpb.FieldDescriptorProto).ProtoReflect().Descriptor()
+	if _, err := compileRule(desc, "", "badfield", nil); err == nil {
+		t.Fatal("compiled an unknown resume field")
+	}
+	if _, err := compileRule(desc, "", "json_name", []string{"jsonName"}); err == nil {
+		t.Fatal("compiled a path field bound twice")
+	}
+}
+
 func TestMetadata(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	const upstream = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"

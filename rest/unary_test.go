@@ -88,7 +88,7 @@ func TestUnary(t *testing.T) {
 func TestUnaryFieldPaths(t *testing.T) {
 	msg := new(descriptorpb.FileDescriptorProto)
 	r := httptest.NewRequest("GET", "/?options.javaMultipleFiles=true&edition=1000", nil)
-	if err := bindRequest(msg, r, map[string]string{"options.java_package": "p"}, bindRule{}); err != nil ||
+	if err := bindRequest(msg, r, map[string]string{"options.java_package": "p"}, testRule(t, msg, "", "", map[string]string{"options.java_package": ""})); err != nil ||
 		!msg.GetOptions().GetJavaMultipleFiles() || msg.GetEdition().Number() != 1000 || msg.GetOptions().GetJavaPackage() != "p" {
 		t.Fatal(msg, err)
 	}
@@ -99,21 +99,26 @@ func TestUnaryFieldPaths(t *testing.T) {
 	if err != nil || string(data) != "null" {
 		t.Fatalf("absent response field = %s, %v", data, err)
 	}
-	if err := bindRequest(msg, r, map[string]string{"unknown": "p"}, bindRule{}); status.Code(err) != codes.Internal {
-		t.Fatal(err)
+	desc := msg.ProtoReflect().Descriptor()
+	if _, err := compileRule(desc, "", "", []string{"unknown"}); err == nil {
+		t.Fatal("compiled an unknown path field")
 	}
-	if err := bindRequest(msg, httptest.NewRequest("POST", "/", strings.NewReader("{}")), nil, bindRule{body: "unknown"}); status.Code(err) != codes.Internal {
+	if _, err := compileRule(desc, "unknown", "", nil); err == nil {
+		t.Fatal("compiled an unknown body field")
+	}
+	// A path value without a compiled capture is a gateway bug.
+	if err := bindRequest(msg, r, map[string]string{"unknown": "p"}, testRule(t, msg, "", "", nil)); status.Code(err) != codes.Internal {
 		t.Fatal(err)
 	}
 	mapMsg := new(healthpb.HealthListResponse)
 	values := url.Values{"statuses[first]": {`{"status":"SERVING"}`}, "statuses[second]": {`{"status":"NOT_SERVING"}`}}
-	if err := bindRequest(mapMsg, httptest.NewRequest("GET", "/?"+values.Encode(), nil), nil, bindRule{}); err != nil ||
+	if err := bindRequest(mapMsg, httptest.NewRequest("GET", "/?"+values.Encode(), nil), nil, testRule(t, mapMsg, "", "", nil)); err != nil ||
 		mapMsg.GetStatuses()["first"].GetStatus() != healthpb.HealthCheckResponse_SERVING ||
 		mapMsg.GetStatuses()["second"].GetStatus() != healthpb.HealthCheckResponse_NOT_SERVING {
 		t.Fatal(mapMsg, err)
 	}
 	for _, query := range []string{"name[a]=one", "name[a=one", "package=one&package=two", "options.javaMultipleFiles=bad", "options.javaMultipleFiles=true&options.java_multiple_files=false"} {
-		if err := bindRequest(msg, httptest.NewRequest("GET", "/?"+query, nil), nil, bindRule{}); status.Code(err) != codes.InvalidArgument {
+		if err := bindRequest(msg, httptest.NewRequest("GET", "/?"+query, nil), nil, testRule(t, msg, "", "", nil)); status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}

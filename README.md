@@ -325,7 +325,7 @@ err := gw.Register(rest.Service{
 })
 ```
 
-Every binding takes the HTTP method and path template like `http.ServeMux`; `SSE` and `WebSocket` accept only `GET`. `rest.Body` and `rest.ResponseBody` correspond to `body` and `response_body` in `google.api.http`. `SSE` takes an optional event ID getter (or `nil`) and the `rest.Resume` option for `resume_field`.
+Every binding takes the HTTP method and path template like `http.ServeMux`; `SSE` and `WebSocket` accept only `GET`, and a `WebSocket` path has no variables. A path variable names a field that is neither repeated nor a map, of a scalar, enum or one-value well-known type such as `google.protobuf.Timestamp`, and a single-segment variable never matches an empty segment, so `/v1/orders/` does not match `/v1/orders/{id}`. Bindings of one method may overlap when one is more specific, and the most specific matching binding handles the request whatever the order of registration: `GET /users/me` wins over `GET /users/{id}`, which wins over `GET /{path=**}`. `Register` rejects bindings that match a common path with neither more specific. A binding without a custom verb does not match a path whose last segment ends with a registered verb, so with `POST /v1/items/{id}:cancel`, `DELETE /v1/items/abc:cancel` answers 405 instead of deleting item `abc:cancel`. `rest.Body` and `rest.ResponseBody` correspond to `body` and `response_body` in `google.api.http`. `SSE` takes an optional event ID getter (or `nil`) and the `rest.Resume` option for `resume_field`.
 
 ### Response conventions
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/luminyra/coll"
 	"github.com/luminyra/trans/rest/internal/fieldpath"
+	"github.com/luminyra/trans/rest/route"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -24,7 +25,6 @@ import (
 type bindRule struct {
 	body, resumeField string // as declared; body is "", "*" or a field path
 
-	compiled     bool
 	rawBody      bool   // the body is a google.api.HttpBody, read as is
 	bodyKey      string // canonical body path, "*" or ""
 	bodyFields   []protoreflect.FieldDescriptor
@@ -43,7 +43,7 @@ var errDuplicateField = errors.New("duplicate path field")
 // compileRule resolves the body, resume and path capture fields of a binding
 // against its request message.
 func compileRule(desc protoreflect.MessageDescriptor, body, resume string, captures []string) (bindRule, error) {
-	rule := bindRule{body: body, resumeField: resume, compiled: true, bodyKey: body}
+	rule := bindRule{body: body, resumeField: resume, bodyKey: body}
 	if body != "" && body != "*" {
 		rule.bodyFields = fieldpath.Lookup(desc, body)
 		if len(rule.bodyFields) == 0 {
@@ -69,6 +69,9 @@ func compileRule(desc protoreflect.MessageDescriptor, body, resume string, captu
 		if len(fields) == 0 {
 			return rule, fmt.Errorf("unknown HTTP path field %q", name)
 		}
+		if err := route.CheckPathField(fields); err != nil {
+			return rule, fmt.Errorf("HTTP path field %q: %w", name, err)
+		}
 		key := canonicalPath(fields)
 		if seen[key] {
 			return rule, fmt.Errorf("%w %q", errDuplicateField, name)
@@ -87,22 +90,10 @@ func canonicalPath(fields []protoreflect.FieldDescriptor) string {
 	return strings.Join(names, ".")
 }
 
+// bindRequest fills msg from r with a rule from compileRule.
 func bindRequest(msg proto.Message, r *http.Request, params map[string]string, rule bindRule) error {
 	request := msg.ProtoReflect()
 	desc := request.Descriptor()
-	if !rule.compiled {
-		captures := make([]string, 0, len(params))
-		for name := range params {
-			captures = append(captures, name)
-		}
-		var err error
-		if rule, err = compileRule(desc, rule.body, rule.resumeField, captures); err != nil {
-			if errors.Is(err, errDuplicateField) {
-				return status.Error(codes.InvalidArgument, err.Error())
-			}
-			return status.Error(codes.Internal, err.Error())
-		}
-	}
 	body, resume := rule.bodyKey, rule.resumeKey
 	if body != "" && r.Body != nil {
 		if err := decodeBody(msg, r, rule); err != nil {

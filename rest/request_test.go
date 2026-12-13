@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,12 +138,12 @@ func TestOneofQueryConflict(t *testing.T) {
 func TestQueryOverlapsBody(t *testing.T) {
 	msg := new(descriptorpb.FileDescriptorProto)
 	r := httptest.NewRequest(http.MethodPost, "/?options="+url.QueryEscape(`{"javaMultipleFiles":true}`), strings.NewReader(`"from.body"`))
-	if err := bindRequest(msg, r, nil, bindRule{body: "options.java_package"}); status.Code(err) != codes.InvalidArgument {
+	if err := bindRequest(msg, r, nil, testRule(t, msg, "options.java_package", "", nil)); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("query replacing the body field's parent: %v, request %v", err, msg)
 	}
 	msg = new(descriptorpb.FileDescriptorProto)
 	r = httptest.NewRequest(http.MethodPost, "/?options.javaPackage=ignored&options.javaMultipleFiles=true", strings.NewReader(`{"javaPackage":"from.body"}`))
-	if err := bindRequest(msg, r, nil, bindRule{body: "options"}); err != nil ||
+	if err := bindRequest(msg, r, nil, testRule(t, msg, "options", "", nil)); err != nil ||
 		msg.GetOptions().GetJavaPackage() != "from.body" || msg.GetOptions().GetJavaMultipleFiles() {
 		t.Fatalf("query inside the body field must be ignored: %v, request %v", err, msg)
 	}
@@ -164,7 +166,7 @@ func TestBodyFieldOfWellKnownRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.json))
-			if err := bindRequest(tc.msg, r, nil, bindRule{body: tc.body}); err != nil || !proto.Equal(tc.msg, tc.want) {
+			if err := bindRequest(tc.msg, r, nil, testRule(t, tc.msg, tc.body, "", nil)); err != nil || !proto.Equal(tc.msg, tc.want) {
 				t.Fatalf("request = %v, error %v; want %v", tc.msg, err, tc.want)
 			}
 		})
@@ -180,7 +182,7 @@ func TestBodyFieldOfWellKnownRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.json))
-			if err := bindRequest(tc.msg, r, nil, bindRule{body: tc.body}); status.Code(err) != tc.code {
+			if err := bindRequest(tc.msg, r, nil, testRule(t, tc.msg, tc.body, "", nil)); status.Code(err) != tc.code {
 				t.Fatalf("error = %v, want %v", err, tc.code)
 			}
 		})
@@ -197,9 +199,21 @@ func TestBodyErrorMessages(t *testing.T) {
 	} {
 		msg := new(descriptorpb.FileDescriptorProto)
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
-		err := bindRequest(msg, r, nil, bindRule{body: cmp.Or(tc.field, "*")})
+		err := bindRequest(msg, r, nil, testRule(t, msg, cmp.Or(tc.field, "*"), "", nil))
 		if got := status.Convert(err).Message(); (err == nil) != (tc.detail == "") || (err != nil && got != tc.detail) {
 			t.Errorf("body %q: error %v, want %q", tc.body, err, tc.detail)
 		}
 	}
 }
+
+// testRule compiles the binding rule for msg as a binding does, with the
+// path captures named by the keys of path.
+func testRule(t *testing.T, msg proto.Message, body, resume string, path map[string]string) bindRule {
+	t.Helper()
+	rule, err := compileRule(msg.ProtoReflect().Descriptor(), body, resume, slices.Collect(maps.Keys(path)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rule
+}
+
