@@ -63,7 +63,7 @@ gw := rest.Mount(endpoint, rest.Options{})
 if err := ordersv1.RegisterOrderServiceTrans(gw, impl); err != nil {
 	return err
 }
-web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second}
+web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 ```
 
 The [registration and shutdown example](#3-register-and-serve) starts both listeners.
@@ -229,7 +229,7 @@ gw := rest.Mount(endpoint, rest.Options{
 if err := ordersv1.RegisterOrderServiceTrans(gw, impl); err != nil {
 	return err
 }
-web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second}
+web := &http.Server{Addr: ":8080", Handler: gw, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 
 endpoint.SetReady(true) // the endpoint starts NOT_SERVING
 if err := endpoint.Start(ctx); err != nil {
@@ -269,7 +269,7 @@ if err := ordersv1.RegisterOrderServiceTrans(server.Gateway(), impl); err != nil
 app.Add(srv.Serve("server", server)) // github.com/luminyra/srv starts, readies and drains it
 ```
 
-Every RPC, native or from the gateway, runs panic recovery and a deadline (10 seconds for unary calls unless the caller asks for less; see `ServerOptions.Deadline`), then `Middleware`. `GET /livez` always answers 200, and `GET /readyz` follows `SetReady`, or the handler in `ServerOptions.Ready`, such as srv's `App.ReadyHandler`. Both probes bypass `HTTPMiddleware` and the HTTP instrumentation, so they leave no access log records or spans. `Shutdown` drains the gateway and HTTP together, then gRPC. `Server` has the methods srv expects of an endpoint, including `Close` and `SetReady`; without srv, call `Start`, `SetReady(true)`, `Wait` and `Shutdown` yourself.
+Every RPC, native or from the gateway, runs panic recovery and a deadline (10 seconds for unary calls unless the caller asks for less; see `ServerOptions.Deadline`), then `Middleware`. `GET /livez` always answers 200, and `GET /readyz` follows `SetReady`, or the handler in `ServerOptions.Ready`, such as srv's `App.ReadyHandler`. Both probes bypass `HTTPMiddleware` and the HTTP instrumentation, so they leave no access log records or spans. The HTTP server reads request headers within 5 seconds (`ServerOptions.ReadHeaderTimeout`) and closes keep-alive connections idle for 2 minutes (`ServerOptions.IdleTimeout`). `Shutdown` drains the gateway and HTTP together, then gRPC. `Server` has the methods srv expects of an endpoint, including `Close` and `SetReady`; without srv, call `Start`, `SetReady(true)`, `Wait` and `Shutdown` yourself.
 
 ### Find the client behind a reverse proxy
 
@@ -478,7 +478,7 @@ HTTP and SSE bindings share one set of rules. Each path segment matches a proto 
 
 A server-streaming RPC bound with `google.api.http` answers `application/x-ndjson`: one line per message, each `{"result": <message>}`, flushed as it is sent, so `fetch` and `curl -N` can read it without `EventSource`. The gateway waits for the first message, so an error before it is still an HTTP error. An error after that ends the stream with a last line `{"error": <body>}`, where the body is the same problem details or `Options.ErrorBody` body as an HTTP error.
 
-A client-streaming RPC reads its request body as newline-delimited JSON (`application/x-ndjson` or `application/jsonl`), one message per line, or as one message with `application/json`, and answers once the RPC returns. Path and query values are set on every message, and `Options.MaxRequestBytes` limits each message instead of the whole body, so uploads can be as long as the RPC accepts. `http.Server.ReadTimeout` still bounds the whole request, so servers that accept long uploads should set `ReadHeaderTimeout` instead.
+A client-streaming RPC reads its request body as newline-delimited JSON (`application/x-ndjson` or `application/jsonl`), one message per line, or as one message with `application/json`, and answers once the RPC returns. Path and query values are set on every message, and `Options.MaxRequestBytes` limits each message instead of the whole body, so uploads can be as long as the RPC accepts. When the RPC returns before the upload ends, the gateway stops reading and answers with its result at once. `http.Server.ReadTimeout` still bounds the whole request, so servers that accept long uploads should set `ReadHeaderTimeout` instead.
 
 Each write of a streaming response must finish within 10 seconds, and `http.Server.WriteTimeout` does not end the stream.
 
@@ -552,7 +552,7 @@ The gateway logs each error it answers with through the logger of its `rpc.Optio
 
 ### Limit requests
 
-`Options.MaxRequestBytes` defaults to 4 MiB. It caps the request body for unary and server-streaming bindings, including raw bodies, and each JSON message in a client-streaming upload. Exceeding the limit returns HTTP 413. A raw client-streaming upload is read in chunks of up to 64 KiB with no total size limit. `Options.UnaryTimeout` bounds each unary call. A `Grpc-Timeout` request header can shorten that deadline, and an expired call answers 504.
+`Options.MaxRequestBytes` defaults to 4 MiB. It caps the request body for unary and server-streaming bindings, including raw bodies, and each JSON message in a client-streaming upload. Exceeding the limit returns HTTP 413. A raw client-streaming upload is read in chunks of up to 64 KiB with no total size limit. `Options.UnaryTimeout` bounds each unary call, including reading its request body; a client that is still sending the body when it expires gets 408. A `Grpc-Timeout` request header can shorten that deadline, `0n` included, and an expired call answers 504.
 
 ### Shut down
 

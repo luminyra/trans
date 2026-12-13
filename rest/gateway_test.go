@@ -165,6 +165,42 @@ func TestUnaryTimeouts(t *testing.T) {
 	}
 }
 
+// A zero Grpc-Timeout means the call is already late; it must not lift
+// UnaryTimeout. Without any timeout, the context is still cancelable.
+func TestUnaryContextZeroTimeout(t *testing.T) {
+	for _, header := range []string{"0n", "0S", "1n"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Grpc-Timeout", header)
+		ctx, cancel, err := unaryContext(r, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > time.Second {
+			t.Errorf("Grpc-Timeout %s: deadline %v, %v", header, deadline, ok)
+		}
+		cancel()
+	}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Grpc-Timeout", "0n")
+	ctx, cancel, _ := unaryContext(r, 0)
+	if _, ok := ctx.Deadline(); !ok {
+		t.Error("Grpc-Timeout 0n without UnaryTimeout has no deadline")
+	}
+	cancel()
+	ctx, cancel, _ = unaryContext(httptest.NewRequest("GET", "/", nil), 0)
+	cancel()
+	if ctx.Err() == nil {
+		t.Error("cancel did not cancel the context")
+	}
+
+	g := localEchoHTTP(t, Options{UnaryTimeout: time.Minute})
+	r = httptest.NewRequest("GET", "/echo/block", nil)
+	r.Header.Set("Grpc-Timeout", "0n")
+	if w := serve(g, r); w.Code != http.StatusGatewayTimeout {
+		t.Fatalf("Grpc-Timeout 0n: %d %s", w.Code, w.Body)
+	}
+}
+
 // recordingStats records the events of every RPC it observes.
 type recordingStats struct {
 	mu     sync.Mutex

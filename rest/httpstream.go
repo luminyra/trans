@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
+	"sync"
 	"time"
 
 	"github.com/luminyra/trans/rpc"
@@ -52,7 +54,10 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 			ctx, stopped := g.untilShutdown(ctx)
 			defer stopped()
 			req := Request(new(In))
-			if err := bindRequest(req, r, params, rt.rule); err != nil {
+			stop := interruptBody(ctx, w)
+			err = bindRequest(req, r, params, rt.rule)
+			stop()
+			if err != nil {
 				g.WriteError(w, r, err)
 				return
 			}
@@ -174,6 +179,10 @@ func (s *chunkWriter) line(prefix string, data []byte) error {
 // upload in chunks of up to 64 KiB. Each chunk carries the request's media
 // type. The gateway applies no separate limit to the total upload size.
 //
+// When the RPC ends before the upload does, the gateway stops reading the
+// body and answers with the RPC's outcome at once, if the ResponseWriter
+// supports read deadlines, as net/http's does.
+//
 // Options.UnaryTimeout does not apply. http.Server.ReadTimeout bounds the
 // whole upload, so use ReadHeaderTimeout on servers that accept long uploads
 // and leave ReadTimeout unset.
@@ -209,6 +218,30 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 				g.WriteError(w, r, rpc.Upstream(err, nil))
 				return
 			}
+			// Receive while sending: when the server ends the call before the
+			// upload does, stop reading the body at once instead of waiting
+			// for the client's next message.
+			resp := Response(new(Out))
+			var final error
+			received := make(chan struct{})
+			rc := http.NewResponseController(w)
+			var mu sync.Mutex
+			uploading := true
+			go func() {
+				final = stream.RecvMsg(resp)
+				close(received)
+				mu.Lock()
+				defer mu.Unlock()
+				if uploading {
+					// A read deadline after the body has been read would break
+					// the connection's keep-alive, so set it only before then.
+					_ = rc.SetReadDeadline(time.Now())
+				}
+			}()
+			defer func() {
+				cancel() // Abandon the call, if it is still running.
+				<-received
+			}()
 			for {
 				req := Request(new(In))
 				more, err := next(req)
@@ -216,8 +249,12 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 					err = bindRequest(req, &bare, params, rt.rule)
 				}
 				if err != nil {
-					cancel() // Abandon the call.
-					g.WriteError(w, r, err)
+					select {
+					case <-received: // The server ended the call; its outcome stands.
+						g.finishClientStream(w, r, rt, stream, resp, final)
+					default:
+						g.WriteError(w, r, err)
+					}
 					return
 				}
 				if !more {
@@ -225,19 +262,28 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 				}
 				if err := stream.Send(req); err != nil {
 					if errors.Is(err, io.EOF) {
-						break // The server ended the call; CloseAndRecv has its status.
+						break // The server ended the call; RecvMsg has its status.
 					}
 					g.WriteError(w, r, rpc.Upstream(err, nil))
 					return
 				}
 			}
-			resp, err := stream.CloseAndRecv()
-			if err != nil {
-				g.WriteError(w, r, rpc.Upstream(err, stream.Trailer()))
-				return
-			}
-			rt.writeResponse(g, w, r, Response(resp))
+			mu.Lock()
+			uploading = false
+			mu.Unlock()
+			_ = stream.CloseSend()
+			<-received
+			g.finishClientStream(w, r, rt, stream, resp, final)
 		})
+}
+
+// finishClientStream writes the outcome of a client-streaming call.
+func (g *Gateway) finishClientStream(w http.ResponseWriter, r *http.Request, rt *httpRoute, stream grpc.ClientStream, resp proto.Message, err error) {
+	if err != nil {
+		g.WriteError(w, r, rpc.Upstream(err, stream.Trailer()))
+		return
+	}
+	rt.writeResponse(g, w, r, resp)
 }
 
 // rawChunk is the most data one message of a streamed HttpBody carries.
@@ -329,6 +375,10 @@ func readLine(br *bufio.Reader, limit int64) ([]byte, error) {
 func readError(err error) error {
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return err
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		// The call ended while the client was still sending its body.
+		return newHTTPStatusError(http.StatusRequestTimeout)
 	}
 	return errors.Join(status.Error(codes.InvalidArgument, "could not read request body"), err)
 }

@@ -83,6 +83,9 @@ type ServerOptions struct {
 	// ReadHeaderTimeout bounds reading HTTP request headers. Zero means 5
 	// seconds.
 	ReadHeaderTimeout time.Duration
+	// IdleTimeout bounds how long a keep-alive HTTP connection waits for
+	// its next request. Zero means 2 minutes.
+	IdleTimeout time.Duration
 }
 
 // Server serves gRPC services natively and as HTTP/JSON through a
@@ -150,7 +153,11 @@ func NewServer(opts ServerOptions) *Server {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	s.http = &http.Server{Handler: handler, ReadHeaderTimeout: timeout}
+	idle := opts.IdleTimeout
+	if idle <= 0 {
+		idle = 2 * time.Minute
+	}
+	s.http = &http.Server{Handler: handler, ReadHeaderTimeout: timeout, IdleTimeout: idle}
 	return s
 }
 

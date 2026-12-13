@@ -182,7 +182,10 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 			}
 			defer cancel()
 			req := Request(new(In))
-			if err := bindRequest(req, r, params, rt.rule); err != nil {
+			stop := interruptBody(ctx, w)
+			err = bindRequest(req, r, params, rt.rule)
+			stop()
+			if err != nil {
 				g.WriteError(w, r, err)
 				return
 			}
@@ -197,22 +200,34 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 }
 
 // unaryContext applies the configured timeout and a Grpc-Timeout header,
-// whichever is shorter.
+// whichever is shorter. A zero Grpc-Timeout expires at once, as in gRPC.
+// Without either, the context is still canceled by the returned function.
 func unaryContext(r *http.Request, timeout time.Duration) (context.Context, context.CancelFunc, error) {
+	bounded := timeout > 0
 	if v := r.Header.Get("Grpc-Timeout"); v != "" {
 		d, ok := parseGRPCTimeout(v)
 		if !ok {
 			return nil, nil, status.Error(codes.InvalidArgument, "invalid Grpc-Timeout header")
 		}
-		if timeout <= 0 || d < timeout {
-			timeout = d
+		if !bounded || d < timeout {
+			timeout, bounded = d, true
 		}
 	}
-	if timeout <= 0 {
-		return r.Context(), func() {}, nil
+	if !bounded {
+		ctx, cancel := context.WithCancel(r.Context())
+		return ctx, cancel, nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	return ctx, cancel, nil
+}
+
+// interruptBody makes a blocked read of the request body fail once ctx is
+// done, since reads do not watch the context, so a client that stalls its
+// upload cannot outlast the call's deadline. The returned function stops
+// watching. It does nothing when w cannot set a read deadline.
+func interruptBody(ctx context.Context, w http.ResponseWriter) func() bool {
+	rc := http.NewResponseController(w)
+	return context.AfterFunc(ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
 }
 
 // parseGRPCTimeout parses the gRPC wire format: at most eight digits and a

@@ -154,13 +154,14 @@ func (c *localConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method
 	}
 	serverCtx, cancel := context.WithCancel(ctx)
 	s := &localStream{
-		clientCtx:   ctx,
-		opts:        opts,
-		toServer:    make(chan proto.Message),
-		serverAck:   make(chan struct{}, 1),
-		sendClosed:  make(chan struct{}),
-		headerReady: make(chan struct{}),
-		done:        make(chan struct{}),
+		clientCtx:     ctx,
+		opts:          opts,
+		toServer:      make(chan proto.Message),
+		serverAck:     make(chan struct{}, 1),
+		sendClosed:    make(chan struct{}),
+		headerReady:   make(chan struct{}),
+		done:          make(chan struct{}),
+		clientStreams: m.stream.ClientStreams,
 	}
 	if m.stream.ServerStreams {
 		s.toClient = make(chan proto.Message)
@@ -306,6 +307,7 @@ type localStream struct {
 	headerReady          chan struct{}
 	readyOnce            sync.Once
 	done                 chan struct{}
+	clientStreams        bool
 	err                  error         // set before done closes
 	finalResponse        proto.Message // written by SendMsg, consumed after done closes
 	stats                *rpcStats
@@ -392,7 +394,11 @@ func (s *localStream) CloseSend() error {
 }
 
 // SendMsg hands a message to the server. Like gRPC, it reports io.EOF once
-// the server has finished; RecvMsg then returns the final status.
+// the server has finished; RecvMsg then returns the final status. For a
+// method without client streaming, it returns nil instead, as grpc-go does,
+// so a generated client that sends its request before receiving reaches
+// that status, such as one an interceptor returned without reading the
+// request.
 func (s *localStream) SendMsg(m any) error {
 	select {
 	case <-s.sendClosed:
@@ -404,6 +410,9 @@ func (s *localStream) SendMsg(m any) error {
 		<-s.serverAck // The server copies the message before acknowledging it.
 		return nil
 	case <-s.done:
+		if !s.clientStreams {
+			return nil
+		}
 		return io.EOF
 	case <-s.clientCtx.Done():
 		return contextStatus(s.clientCtx)

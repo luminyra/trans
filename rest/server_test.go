@@ -193,7 +193,14 @@ func TestServerCustomReadyAndClose(t *testing.T) {
 		GRPCAddr: "127.0.0.1:0", HTTPAddr: "127.0.0.1:0",
 		Ready:             http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("custom")) }),
 		ReadHeaderTimeout: time.Second,
+		IdleTimeout:       time.Minute,
 	})
+	if server.http.ReadHeaderTimeout != time.Second || server.http.IdleTimeout != time.Minute {
+		t.Errorf("timeouts = %v, %v", server.http.ReadHeaderTimeout, server.http.IdleTimeout)
+	}
+	if d := NewServer(ServerOptions{}).http.IdleTimeout; d != 2*time.Minute {
+		t.Errorf("default IdleTimeout = %v", d)
+	}
 	if err := server.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}

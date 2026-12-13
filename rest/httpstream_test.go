@@ -554,6 +554,8 @@ func (sendFails) Send(*wrapperspb.StringValue) error {
 	return status.Error(codes.Internal, "send failed")
 }
 
+func (sendFails) RecvMsg(any) error { return status.Error(codes.Canceled, "abandoned") }
+
 func TestClientStreamSendError(t *testing.T) {
 	open := func(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[wrapperspb.StringValue, wrapperspb.StringValue], error) {
 		return sendFails{}, nil
@@ -585,3 +587,111 @@ func TestReadLine(t *testing.T) {
 		t.Fatalf("read error: %v", err)
 	}
 }
+
+// An interceptor that rejects a stream before the handler reads the request
+// must reach the client with its status, not as a failed send.
+func TestStreamRejectedBeforeRequest(t *testing.T) {
+	reject := func(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHandler) error {
+		return status.Error(codes.Unauthenticated, "sign in first")
+	}
+	opts := Options{RPC: rpc.Options{StreamInterceptors: []grpc.StreamServerInterceptor{reject}}}
+	g := localFiles(t, opts)
+	for _, tc := range []struct {
+		name string
+		r    *http.Request
+	}{
+		{"server stream", request("GET", "/tail?value=a", "", "")},
+		{"server stream body", request("POST", "/tail", "application/json", `"a"`)},
+		{"download", request("GET", "/download?value=a", "", "")},
+		{"client stream", request("POST", "/join", "application/x-ndjson", "\"a\"\n\"b\"\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 20 { // the handler finishing first used to race with the send
+				w := serve(g, tc.r.Clone(t.Context()))
+				if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "sign in first") {
+					t.Fatalf("response %d %s", w.Code, w.Body)
+				}
+			}
+		})
+	}
+
+	server := grpc.NewServer()
+	t.Cleanup(server.Stop)
+	opts.SSE = &sse.Server{HeartbeatInterval: -1}
+	gw := New(server, opts)
+	c := filesClient{gw.Conn()}
+	if err := gw.Register(Service{
+		Name:     "test.Files",
+		Install:  func(s grpc.ServiceRegistrar) { s.RegisterService(&filesDesc, files{}) },
+		Bindings: []Binding{SSE("GET /events", serverStream[wrapperspb.StringValue](c, 0, "Tail"), nil)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		w := serve(gw, request("GET", "/events?value=a", "", ""))
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "sign in first") {
+			t.Fatalf("SSE response %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+// slowRequest sends body to the gateway over a real connection, so that
+// the gateway can set read deadlines, and returns the response status once
+// it arrives, or 0 after wait.
+func slowRequest(t *testing.T, g *Gateway, method, target, contentType string, body io.Reader, wait time.Duration) (int, string) {
+	t.Helper()
+	server := httptest.NewServer(g)
+	t.Cleanup(server.Close)
+	r, err := http.NewRequestWithContext(t.Context(), method, server.URL+target, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", contentType)
+	type result struct {
+		code int
+		body string
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := server.Client().Do(r)
+		if err != nil {
+			done <- result{}
+			return
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(resp.Body)
+		done <- result{resp.StatusCode, string(data)}
+	}()
+	select {
+	case res := <-done:
+		return res.code, res.body
+	case <-time.After(wait):
+		return 0, ""
+	}
+}
+
+// A stalled upload must not outlast UnaryTimeout.
+func TestUnaryStalledBody(t *testing.T) {
+	g := localFiles(t, Options{UnaryTimeout: 50 * time.Millisecond})
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go func() { _, _ = pw.Write([]byte("partial")) }()
+	code, body := slowRequest(t, g, "PUT", "/files", "application/octet-stream", pr, 5*time.Second)
+	if code != http.StatusRequestTimeout {
+		t.Fatalf("stalled body: %d %s", code, body)
+	}
+}
+
+// When the handler ends a client stream early, the gateway answers without
+// waiting for the client to send more.
+func TestClientStreamEndsWithHandler(t *testing.T) {
+	g := localFiles(t, Options{})
+	pr, pw := io.Pipe()
+	t.Cleanup(func() { pw.Close() })
+	go func() { _, _ = pw.Write([]byte("\"a\"\n\"stop\"\n")) }()
+	code, body := slowRequest(t, g, "POST", "/join", "application/x-ndjson", pr, 5*time.Second)
+	if code != http.StatusBadRequest || !strings.Contains(body, "stopped early") {
+		t.Fatalf("early end: %d %s", code, body)
+	}
+}
+

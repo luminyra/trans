@@ -70,9 +70,10 @@ type Options struct {
 	// Zero uses 4 MiB. A negative value removes this gateway limit.
 	// Raw client-streaming uploads use chunks of up to 64 KiB regardless of this setting.
 	MaxRequestBytes int64
-	// UnaryTimeout bounds each Unary call. A Grpc-Timeout request header may
-	// shorten it. Zero leaves calls bounded by the browser connection and
-	// any Grpc-Timeout header.
+	// UnaryTimeout bounds each Unary call, including reading its request
+	// body. A Grpc-Timeout request header may shorten it; a zero header
+	// expires at once. Zero leaves calls bounded by the browser connection
+	// and any Grpc-Timeout header.
 	UnaryTimeout time.Duration
 	// CrossOrigin rejects cross-origin browser requests with unsafe methods,
 	// such as a form POST from another site, with HTTP 403 before they are
