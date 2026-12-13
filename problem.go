@@ -60,7 +60,7 @@ func publicProblem(err error) *Problem {
 		error
 		Problem() *Problem
 	}](err); ok {
-		return e.Problem()
+		return checkedProblem(e.Problem())
 	}
 	validation, _ := errors.AsType[*veto.Error](err)
 	if code, ok := statusKey.Outer(err); ok && code != OK && code < Code(len(codeNames)) {
@@ -92,7 +92,22 @@ func publicProblem(err error) *Problem {
 		return &Problem{Status: DeadlineExceeded.HTTPStatus(), Code: DeadlineExceeded, Message: context.DeadlineExceeded.Error()}
 	}
 	return codeProblem(err, Internal)
+}
+
+// checkedProblem guards against a Problem method that returns nil or a
+// status that cannot be written: without a valid status it uses the code's,
+// and without a valid code it reports Internal.
+func checkedProblem(p *Problem) *Problem {
+	if p != nil && p.Status >= 100 && p.Status <= 999 {
+		return p
 	}
+	if p == nil || p.Code == OK || p.Code >= Code(len(codeNames)) {
+		return &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
+	}
+	fixed := *p
+	fixed.Status = p.Code.HTTPStatus()
+	return &fixed
+}
 
 // codeProblem returns the problem for code with the outermost public message.
 func codeProblem(err error, code Code) *Problem {
@@ -169,7 +184,10 @@ func (p *Problem) MarshalJSON() ([]byte, error) {
 }
 
 // WriteError writes Public(err) as an application/problem+json response.
-// Call it before the response is committed.
+// Call it before the response is committed. Like http.Error, it removes the
+// headers that described the successful response, Content-Encoding, ETag,
+// Last-Modified and Cache-Control, so that the problem is neither decoded
+// as compressed nor cached in its place.
 func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	p := Public(err)
 	if p == nil {
@@ -180,7 +198,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		p = &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
 		body, _ = p.MarshalJSON()
 	}
-	w.Header().Del("Content-Length")
+	for _, key := range []string{"Content-Length", "Content-Encoding", "Etag", "Last-Modified", "Cache-Control"} {
+		w.Header().Del(key)
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(p.Status)

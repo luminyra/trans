@@ -58,8 +58,27 @@ func TestPublic(t *testing.T) {
 			}
 		})
 	}
-	if Public(suppliedProblem{}) != nil {
-		t.Fatal("provider returned nil")
+	// A provider that returns nil or an unwritable status still fails.
+	for _, tc := range []struct {
+		name   string
+		p      *Problem
+		status int
+		code   Code
+	}{
+		{"nil", nil, 500, Internal},
+		{"no status", &Problem{Code: NotFound, Message: "order gone"}, 404, NotFound},
+		{"status above 999", &Problem{Status: 1000, Code: Aborted}, 409, Aborted},
+		{"no status or code", &Problem{Message: "order gone"}, 500, Internal},
+		{"invalid code", &Problem{Status: -1, Code: Code(99)}, 500, Internal},
+	} {
+		if p := Public(suppliedProblem{tc.p}); p == nil || p.Status != tc.status || p.Code != tc.code {
+			t.Errorf("%s provider: Public = %+v", tc.name, p)
+		}
+	}
+	w := httptest.NewRecorder()
+	WriteError(w, nil, suppliedProblem{})
+	if w.Code != 500 {
+		t.Fatalf("nil provider response = %d", w.Code)
 	}
 	for _, tc := range []struct {
 		status int
@@ -94,6 +113,16 @@ func TestWriteError(t *testing.T) {
 		w.Header().Get("Content-Type") != "application/problem+json" ||
 		w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Length") != "" {
 		t.Fatalf("%d %v %q", w.Code, w.Header(), w.Body)
+	}
+
+	w = httptest.NewRecorder()
+	for key, value := range map[string]string{"Content-Encoding": "gzip", "Etag": `"v1"`, "Last-Modified": "Mon, 07 Dec 2026 00:00:00 GMT", "Cache-Control": "public, max-age=3600", "Vary": "Accept"} {
+		w.Header().Set(key, value)
+	}
+	WriteError(w, nil, errs.New("private", Status(NotFound)))
+	if h := w.Header(); w.Code != 404 || h.Get("Content-Encoding") != "" || h.Get("Etag") != "" ||
+		h.Get("Last-Modified") != "" || h.Get("Cache-Control") != "" || h.Get("Vary") != "Accept" {
+		t.Fatalf("success headers kept: %d %v", w.Code, h)
 	}
 
 	bad := suppliedProblem{&Problem{Status: 400, Code: InvalidArgument, Details: []jsontext.Value{[]byte("{")}}}

@@ -32,6 +32,8 @@ mux.Handle("POST /orders:lookup", trans.HandlerFunc(func(w http.ResponseWriter, 
 
 See [ExampleHandlerFunc](example_test.go) for both responses. `ReadJSON` accepts `application/json` and `+json` media types, limits the body to 4 MiB, ignores unknown members like the `rest` gateway, and rejects trailing data. A value of the wrong type, such as `{"amount":"12"}` for an `int` field, returns 400 with a `google.rpc.BadRequest` detail that names the field by its place in the body, as in `amount must be a number`, without revealing Go types. The decoder's error stays in the returned error's chain for your logs.
 
+`HandlerFunc` logs an error that becomes a 5xx response, or that arrives after the response started, with `slog.Default` at level Error, and other errors at level Debug.
+
 After decoding, `ReadJSON` calls `Validate() error` when the destination implements it. Return a validation error from veto to produce HTTP 400 with a `google.rpc.BadRequest` detail. An application reason adds `ErrorInfo` after `BadRequest`. An error with a `trans.Status` or a `Problem()` method keeps its own form; any other error, such as `errors.New("name is required")`, becomes 400 with the message "request is invalid" and stays in the returned error's chain. RPC endpoints treat errors from `Validate` the same way, and also keep a gRPC status.
 
 ### Native gRPC

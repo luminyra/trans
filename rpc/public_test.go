@@ -61,8 +61,9 @@ func TestPublicProblem(t *testing.T) {
 		if q.Status != 422 || string(q.Details[0]) != `{"field":"order"}` {
 			t.Fatalf("custom details = %+v", q)
 		}
-		if Public(problemSource{}) != nil {
-			t.Fatal("nil custom problem returned a status")
+		// A failing handler never succeeds, even when its Problem is nil.
+		if st := status.Convert(Public(problemSource{})); st.Code() != codes.Internal {
+			t.Fatalf("nil custom problem = %v", st)
 		}
 	})
 

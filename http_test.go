@@ -45,7 +45,24 @@ func TestHandlerFunc(t *testing.T) {
 			}
 		})
 	}
-	if strings.Count(logs.String(), "http handler error") != 3 {
+	if strings.Count(logs.String(), "http handler error") != 4 || strings.Count(logs.String(), `"status":500`) != 1 {
+		t.Fatalf("logs = %s", &logs)
+	}
+	// A 4xx error is the client's; only 5xx errors are logged.
+	logs.Reset()
+	for _, err := range []error{errs.New("no row", Status(NotFound)), errs.New("db down", Status(Unavailable))} {
+		HandlerFunc(func(http.ResponseWriter, *http.Request) error { return err }).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	}
+	if !strings.Contains(logs.String(), "db down") || strings.Contains(logs.String(), "no row") || !strings.Contains(logs.String(), `"status":503`) {
+		t.Fatalf("logs = %s", &logs)
+	}
+	// With debug logging, 4xx errors are recorded too.
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	logs.Reset()
+	HandlerFunc(func(http.ResponseWriter, *http.Request) error { return errs.New("no row", Status(NotFound)) }).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	if !strings.Contains(logs.String(), `"level":"DEBUG"`) || !strings.Contains(logs.String(), `"status":404`) {
 		t.Fatalf("logs = %s", &logs)
 	}
 }
@@ -243,5 +260,71 @@ func TestReadJSONErrors(t *testing.T) {
 	err = ReadJSON(r, &struct{}{})
 	if p := Public(err); p.Status != 400 || p.Message != "request body could not be read" || !strings.Contains(err.Error(), "connection reset") {
 		t.Fatalf("read error = %v, %+v", err, p)
+	}
+}
+
+type plainWriter struct {
+	header http.Header
+	body   bytes.Buffer
+}
+
+func (w *plainWriter) Header() http.Header         { return w.header }
+func (w *plainWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
+func (w *plainWriter) WriteHeader(int)             {}
+
+type readerFromWriter struct {
+	*httptest.ResponseRecorder
+	read bool
+}
+
+func (w *readerFromWriter) ReadFrom(r io.Reader) (int64, error) {
+	w.read = true
+	return io.Copy(w.ResponseRecorder, r)
+}
+
+func TestHandlerWriterInterfaces(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	HandlerFunc(func(w http.ResponseWriter, _ *http.Request) error {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("wrapper is not an http.Flusher")
+		}
+		flusher.Flush()
+		return errors.New("after flush")
+	}).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
+	if !recorder.Flushed || recorder.Code != 200 {
+		t.Fatalf("flush = %v, %d", recorder.Flushed, recorder.Code)
+	}
+
+	from := &readerFromWriter{ResponseRecorder: httptest.NewRecorder()}
+	HandlerFunc(func(w http.ResponseWriter, _ *http.Request) error {
+		if _, err := io.Copy(w, struct{ io.Reader }{strings.NewReader("file")}); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("after copy")
+	}).ServeHTTP(from, httptest.NewRequest("GET", "/", nil))
+	if !from.read || from.Body.String() != "file" {
+		t.Fatalf("ReadFrom = %v, %q", from.read, from.Body)
+	}
+
+	plain := &plainWriter{header: http.Header{}}
+	HandlerFunc(func(w http.ResponseWriter, _ *http.Request) error {
+		w.(http.Flusher).Flush() // not supported: the response has not started
+		if _, err := io.Copy(w, struct{ io.Reader }{strings.NewReader("data")}); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("after copy")
+	}).ServeHTTP(plain, httptest.NewRequest("GET", "/", nil))
+	if plain.body.String() != "data" {
+		t.Fatalf("plain body = %q", &plain.body)
+	}
+	plain = &plainWriter{header: http.Header{}}
+	HandlerFunc(func(w http.ResponseWriter, _ *http.Request) error {
+		w.(http.Flusher).Flush()
+		_, _ = io.Copy(w, struct{ io.Reader }{strings.NewReader("")})
+		return errs.New("private", Status(NotFound))
+	}).ServeHTTP(plain, httptest.NewRequest("GET", "/", nil))
+	if !strings.Contains(plain.body.String(), "NOT_FOUND") {
+		t.Fatalf("problem after empty copy = %q", &plain.body)
 	}
 }

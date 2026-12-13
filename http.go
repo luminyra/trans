@@ -20,20 +20,40 @@ import (
 )
 
 // HandlerFunc is an http.Handler that may fail. ServeHTTP writes a returned
-// error with WriteError. Once the response starts, it logs the error and
-// leaves the response alone.
+// error with WriteError. Once the response starts, it leaves the response
+// alone. It logs the error with slog.Default at level Error when the
+// response has started or when the error maps to a 5xx status, since the
+// client then learns nothing about the cause, and at level Debug otherwise,
+// such as for a 4xx status.
 type HandlerFunc func(http.ResponseWriter, *http.Request) error
 
 func (f HandlerFunc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	response := trackResponse(w)
-	if err := f(response, r); err != nil {
-		if response.started {
-			slog.Default().LogAttrs(r.Context(), slog.LevelError, "http handler error",
-				slog.String("method", r.Method), slog.String("path", r.URL.Path), slog.Any("error", err))
-			return
-		}
-		WriteError(response, r, err)
+	err := f(response, r)
+	if err == nil {
+		return
 	}
+	if response.started {
+		logHandlerError(r, err, slog.LevelError)
+		return
+	}
+	if p := Public(err); p != nil {
+		level := slog.LevelDebug
+		if p.Status >= 500 {
+			level = slog.LevelError
+		}
+		logHandlerError(r, err, level, slog.Int("status", p.Status))
+	}
+	WriteError(response, r, err)
+}
+
+func logHandlerError(r *http.Request, err error, level slog.Level, attrs ...slog.Attr) {
+	logger := slog.Default()
+	if !logger.Enabled(r.Context(), level) {
+		return
+	}
+	attrs = append([]slog.Attr{slog.String("method", r.Method), slog.String("path", r.URL.Path), slog.Any("error", err)}, attrs...)
+	logger.LogAttrs(r.Context(), level, "http handler error", attrs...)
 }
 
 type responseWriter struct {
@@ -64,6 +84,20 @@ func (w *responseWriter) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	w.started = w.started || !errors.Is(err, http.ErrNotSupported)
 	return err
+}
+
+// Flush lets handlers that assert http.Flusher stream through the wrapper.
+// It does nothing when the underlying writer cannot flush.
+func (w *responseWriter) Flush() { _ = w.FlushError() }
+
+// ReadFrom keeps the underlying writer's io.ReaderFrom, such as sendfile
+// for io.Copy and http.ServeContent.
+func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
+	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		w.started = true
+		return from.ReadFrom(src)
+	}
+	return io.Copy(struct{ io.Writer }{w}, src)
 }
 
 func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
