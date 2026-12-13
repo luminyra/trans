@@ -3,6 +3,8 @@ package trans
 import (
 	"bufio"
 	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -172,5 +174,74 @@ func TestRecoverAndChain(t *testing.T) {
 	})
 	if errors.Unwrap(p) != http.ErrAbortHandler {
 		t.Fatalf("abort panic = %v", p)
+	}
+}
+
+type unreadable struct{}
+
+func (unreadable) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+type celsius float64
+
+func (c *celsius) UnmarshalText(b []byte) error { return errors.New("bad temperature") }
+
+func TestReadJSONErrors(t *testing.T) {
+	type item struct {
+		SKU string `json:"sku"`
+		Qty int8   `json:"qty"`
+	}
+	type order struct {
+		Amount  int             `json:"amount"`
+		Paid    bool            `json:"paid"`
+		Items   []item          `json:"items"`
+		Tags    map[string]bool `json:"tags"`
+		Data    []byte          `json:"data"`
+		Temp    celsius         `json:"temp"`
+		Created time.Time       `json:"created"`
+	}
+	for _, tc := range []struct {
+		name, body, message, reason string
+		cause                       bool
+	}{
+		{"string for number", `{"amount":"12"}`, "amount must be a number", "INVALID_TYPE", true},
+		{"number for bool", `{"paid":1}`, "paid must be true or false", "INVALID_TYPE", true},
+		{"nested element", `{"items":[{"sku":"a"},{"qty":"2"}]}`, "items[1].qty must be a number", "INVALID_TYPE", true},
+		{"out of range", `{"items":[{"qty":300}]}`, "items[0].qty has an invalid value", "INVALID_VALUE", true},
+		{"object for array", `{"items":{}}`, "items must be an array", "INVALID_TYPE", true},
+		{"map value", `{"tags":{"a":"yes"}}`, "tags.a must be true or false", "INVALID_TYPE", true},
+		{"bytes", `{"data":[1]}`, "data must be a string", "INVALID_TYPE", true},
+		{"text unmarshaler", `{"temp":"hot"}`, "temp has an invalid value", "INVALID_VALUE", true},
+		{"array root", `[1]`, "request body must be an object", "INVALID_TYPE", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			var dst order
+			err := ReadJSON(r, &dst)
+			p := Public(err)
+			if p == nil || p.Status != 400 || p.Message != tc.message || len(p.Details) != 1 ||
+				!strings.Contains(string(p.Details[0]), `"reason":"`+tc.reason+`"`) {
+				t.Fatalf("Public = %+v (%v)", p, err)
+			}
+			if _, ok := errors.AsType[*json.SemanticError](err); ok != tc.cause {
+				t.Fatalf("cause lost: %v", err)
+			}
+			if strings.Contains(p.Message, "int") || strings.Contains(string(p.Details[0]), "trans.") {
+				t.Fatalf("Go type leaked: %+v", p)
+			}
+		})
+	}
+
+	r := httptest.NewRequest("POST", "/", strings.NewReader(`{"amount":`))
+	r.Header.Set("Content-Type", "application/json")
+	err := ReadJSON(r, &struct{}{})
+	if _, ok := errors.AsType[*jsontext.SyntacticError](err); !ok || Public(err).Message != "request body is not valid JSON" {
+		t.Fatalf("syntax error = %v", err)
+	}
+	r = httptest.NewRequest("POST", "/", unreadable{})
+	r.Header.Set("Content-Type", "application/json")
+	err = ReadJSON(r, &struct{}{})
+	if p := Public(err); p.Status != 400 || p.Message != "request body could not be read" || !strings.Contains(err.Error(), "connection reset") {
+		t.Fatalf("read error = %v, %+v", err, p)
 	}
 }

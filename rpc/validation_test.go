@@ -42,7 +42,10 @@ func TestUnaryValidation(t *testing.T) {
 	}{
 		{"valid", &validationInput{name: "Ada", email: "ada@example.com"}, codes.OK, true},
 		{"invalid", &validationInput{email: "ada@"}, codes.InvalidArgument, false},
-		{"ordinary", &validationInput{failure: ordinary}, codes.Internal, false},
+		{"ordinary", &validationInput{failure: ordinary}, codes.InvalidArgument, false},
+		{"explicit status", &validationInput{failure: errs.New("closed", trans.Status(trans.FailedPrecondition))}, codes.FailedPrecondition, false},
+		{"gRPC status", &validationInput{failure: status.Error(codes.OutOfRange, "page")}, codes.OutOfRange, false},
+		{"problem", &validationInput{failure: problemSource{&trans.Problem{Status: 409, Code: trans.Aborted, Message: "retry"}}}, codes.Aborted, false},
 		{"no validator", struct{}{}, codes.OK, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,8 +58,14 @@ func TestUnaryValidation(t *testing.T) {
 			if status.Code(err) != tc.code || called != tc.wantHandler {
 				t.Fatalf("error = %v, handler = %v", err, called)
 			}
-			if tc.code == codes.Internal && status.Convert(err).Message() == ordinary.Error() {
-				t.Fatal("private error leaked")
+			if tc.name == "ordinary" {
+				st := status.Convert(err)
+				if st.Message() != "request is invalid" || !errors.Is(validate(tc.req), ordinary) {
+					t.Fatalf("ordinary error = %v", err)
+				}
+				if p, _ := HTTPProblem(err); p.Status != 400 || p.Message != "request is invalid" {
+					t.Fatalf("HTTP problem = %+v", p)
+				}
 			}
 		})
 	}

@@ -62,6 +62,8 @@ func (v *validatedJSON) Validate() error {
 
 func TestReadJSONValidation(t *testing.T) {
 	ordinary := errors.New("private storage error")
+	coded := errs.New("private", Status(FailedPrecondition), errs.Public.Attr("signups are closed"))
+	supplied := suppliedProblem{&Problem{Status: 409, Code: Aborted, Message: "try again"}}
 	for _, tc := range []struct {
 		name, body    string
 		forced        error
@@ -69,7 +71,9 @@ func TestReadJSONValidation(t *testing.T) {
 	}{
 		{"valid", `{"name":"Ada","email":"ada@example.com"}`, nil, 1, 204},
 		{"validation", `{"name":"","email":"ada@"}`, nil, 1, 400},
-		{"ordinary", `{"name":"Ada","email":"ada@example.com"}`, ordinary, 1, 500},
+		{"ordinary", `{"name":"Ada","email":"ada@example.com"}`, ordinary, 1, 400},
+		{"explicit status", `{"name":"Ada","email":"ada@example.com"}`, coded, 1, 400},
+		{"problem", `{"name":"Ada","email":"ada@example.com"}`, supplied, 1, 409},
 		{"malformed", `{"name":`, nil, 0, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,8 +83,13 @@ func TestReadJSONValidation(t *testing.T) {
 			dst := validatedJSON{validateErr: tc.forced}
 			HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
 				err := ReadJSON(r, &dst)
-				if tc.forced != nil && err != tc.forced {
-					t.Fatalf("ReadJSON changed the ordinary error: %v", err)
+				switch {
+				case tc.forced == ordinary:
+					if !errors.Is(err, ordinary) || Public(err).Message != "request is invalid" {
+						t.Fatalf("ordinary error = %v, %+v", err, Public(err))
+					}
+				case tc.forced != nil && err != tc.forced:
+					t.Fatalf("ReadJSON changed a self-describing error: %v", err)
 				}
 				if err == nil {
 					w.WriteHeader(http.StatusNoContent)

@@ -19,6 +19,8 @@ names the module it affects when that is not the root module.
 - **Breaking:** a valid `Status` other than `OK` takes precedence over the code inferred from a wrapped veto validation error, `http.MaxBytesError`, an error with an `HTTPStatus()` method, or a context error. For example, `errs.Wrap(ctx.Err(), "query", trans.Status(trans.Unavailable))` is now 503, and `errs.Wrap(validationErr, "import row", trans.Status(trans.Internal))` is 500 without field details. `Status(InvalidArgument)` on a validation error keeps the field details. Errors without a `Status`, and errors with a `Problem()` method, are mapped as before. `rpc.Public` and `rpc.HTTPProblem` follow, since they use `Public`.
 - `Domain.Error` creates its error with `errs.Sentinel`, so a package-level declaration records no time or stack trace of the program's start-up; wrap it where it is returned.
 - Requires an `errs` release with `Key.Outer` and `errs.Sentinel`.
+- `ReadJSON` reports a value of the wrong type, such as a string for a number field, as a validation error: 400 with a `google.rpc.BadRequest` field violation named after the value's place in the body, as in `items[1].qty must be a number`, without Go type names. Previously the message was "request body is not valid JSON". A failure to read the body now says "request body could not be read". Every returned error keeps the decoder's or reader's error in its chain; previously it was discarded.
+- **Behavior change:** `ReadJSON` returns an error from `Validate` unchanged only when it is a veto validation error, has a valid `Status` or has a `Problem()` method. Any other error becomes `InvalidArgument` with the public message "request is invalid" and wraps the original error. Previously it was returned unchanged, so a plain error such as `errors.New("name is required")` became a 500.
 
 ### Planned for rpc/v0.3.0
 
@@ -29,6 +31,7 @@ names the module it affects when that is not the root module.
 - Added `mw.MapErrors`, which passes every error a handler returns through one function, so an API translates its domain errors into public ones in one place.
 - Added `mw.Identify`, which passes the Authorization value to a function on every method, public ones included, and returns that function's errors unchanged. Use it when public methods still need to know their caller.
 - `rpc.Public` and `rpc.HTTPProblem` let a valid `trans.Status` win over a native gRPC status, including a status marked by `Dial`, when the layer that sets it is outside the native status in the chain, as `trans.Public` does. The same error then has the same code for gRPC and HTTP clients. A `trans.Status` inside or below the native status still does not replace it.
+- **Behavior change:** the validating interceptor treats an error from `Validate` as `trans.ReadJSON` does: a veto validation error, an error with a valid `trans.Status`, a `Problem()` method or a gRPC status is kept; any other error becomes `InvalidArgument` with the message "request is invalid" and wraps the original. Previously such an error passed through `Public` and typically became `Internal`.
 - **Breaking:** `mw.Propagate` no longer selects `x-tenant` by default. Tenant identity comes from the verified token's `tid` claim. Use `mw.Propagate("x-tenant")` to explicitly preserve the prior propagation behavior.
 
 ### Planned for rest

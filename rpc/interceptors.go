@@ -2,10 +2,13 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/luminyra/errs"
+	"github.com/luminyra/trans"
+	"github.com/luminyra/veto"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -57,9 +60,36 @@ func (s validatingStream) RecvMsg(msg any) error {
 
 func validate(msg any) error {
 	if validator, ok := msg.(interface{ Validate() error }); ok {
-		return validator.Validate()
+		return validationError(validator.Validate())
 	}
 	return nil
+}
+
+// validationError returns err from Validate as it is when it says how the
+// client should see it: a veto validation error, a valid explicit
+// trans.Status, a Problem method or a gRPC status. Any other error becomes
+// InvalidArgument with a fixed public message and keeps err as its cause,
+// as trans.ReadJSON does.
+func validationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if v, ok := errors.AsType[*veto.Error](err); ok && v != nil {
+		return err
+	}
+	if code, ok := statusKey.Outer(err); ok && code > trans.OK && code <= trans.Unauthenticated {
+		return err
+	}
+	if _, ok := errors.AsType[interface {
+		error
+		Problem() *trans.Problem
+	}](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[grpcStatus](err); ok {
+		return err
+	}
+	return errs.Wrap(err, "validate request", trans.Status(trans.InvalidArgument), errs.Public.Attr("request is invalid"))
 }
 
 // handlerPanic logs a recovered handler panic and hides it from the client.

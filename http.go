@@ -2,6 +2,8 @@ package trans
 
 import (
 	"bufio"
+	"encoding"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -9,10 +11,12 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/luminyra/errs"
+	"github.com/luminyra/veto"
 )
 
 // HandlerFunc is an http.Handler that may fail. ServeHTTP writes a returned
@@ -76,28 +80,136 @@ func (e requestStatus) HTTPStatus() int { return int(e) }
 // ReadJSON decodes a JSON request body of at most 4 MiB into v.
 // Like trans/rest request bodies, it ignores unknown members, so a server
 // accepts clients that send newer fields. It rejects unsupported content
-// types, malformed JSON and trailing data. After decoding, it calls
-// Validate() error on v when available and returns its error unchanged.
+// types, malformed JSON and trailing data. A value of the wrong type, such
+// as a string for a number field, becomes a validation error that names
+// the field by its position in the body, as in "items[2].qty must be a
+// number", so the client receives 400 with a BadRequest field violation.
+// Every error keeps the decoder's or reader's error in its chain for logs.
+// After decoding, it calls Validate() error on v when available. It returns
+// a veto validation error, an error with a valid [Status] and one with a
+// Problem method unchanged; any other error becomes InvalidArgument with the
+// public message "request is invalid", keeping the error as its cause.
 func ReadJSON(r *http.Request, v any) error {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !(media == "application/json" || strings.Contains(media, "/") && strings.HasSuffix(media, "+json")) {
 		return requestStatus(http.StatusUnsupportedMediaType)
 	}
 	const limit = 4 << 20
+	var body []byte
 	if r.Body != nil {
-		body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, limit))
+		body, err = io.ReadAll(http.MaxBytesReader(nil, r.Body, limit))
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			return err
 		}
-		if err == nil && json.Unmarshal(body, v) == nil {
-			if validator, ok := v.(interface{ Validate() error }); ok {
-				return validator.Validate()
-			}
-			return nil
+		if err != nil {
+			return errs.Wrap(err, "read JSON request body", Status(InvalidArgument),
+				errs.Public.Attr("request body could not be read"))
 		}
 	}
-	return errs.New("invalid JSON request body", Status(InvalidArgument),
-		errs.Public.Attr("request body is not valid JSON"))
+	if err := json.Unmarshal(body, v); err != nil {
+		return decodeError(err)
+	}
+	if validator, ok := v.(interface{ Validate() error }); ok {
+		return validationError(validator.Validate())
+	}
+	return nil
+}
+
+// invalidRequest is the public message of a failed Validate call that does
+// not describe itself.
+const invalidRequest = "request is invalid"
+
+// validationError returns err from Validate as it is when it says how the
+// client should see it: a veto validation error, a valid explicit [Status]
+// or a Problem method. Any other error becomes InvalidArgument with a fixed
+// public message and keeps err as its cause.
+func validationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if v, ok := errors.AsType[*veto.Error](err); ok && v != nil {
+		return err
+	}
+	if code, ok := statusKey.Outer(err); ok && code != OK && code < Code(len(codeNames)) {
+		return err
+	}
+	if _, ok := errors.AsType[interface {
+		error
+		Problem() *Problem
+	}](err); ok {
+		return err
+	}
+	return errs.Wrap(err, "validate request", Status(InvalidArgument), errs.Public.Attr(invalidRequest))
+}
+
+// decodeError describes a JSON decoding failure without revealing Go types.
+func decodeError(err error) error {
+	semantic, ok := errors.AsType[*json.SemanticError](err)
+	if _, syntax := errors.AsType[*jsontext.SyntacticError](err); !ok || syntax {
+		return errs.Wrap(err, "invalid JSON request body", Status(InvalidArgument),
+			errs.Public.Attr("request body is not valid JSON"))
+	}
+	field := fieldPath(semantic.JSONPointer)
+	violation := veto.Violation{Field: field, Reason: "INVALID_VALUE", Message: "has an invalid value"}
+	if want, kind := expectedKind(semantic.GoType); want != 0 && semantic.JSONKind != 0 && semantic.JSONKind != want &&
+		!(want == 't' && semantic.JSONKind == 'f') {
+		violation.Reason, violation.Message = "INVALID_TYPE", "must be "+kind
+	}
+	if field == "" {
+		violation.Message = "request body " + violation.Message
+	}
+	return errs.Wrap(errors.Join(&veto.Error{Violations: []veto.Violation{violation}}, err),
+		"JSON request body does not match the expected schema", Status(InvalidArgument))
+}
+
+// fieldPath turns a JSON pointer into a field path such as "items[2].qty".
+func fieldPath(pointer jsontext.Pointer) string {
+	var path strings.Builder
+	for token := range pointer.Tokens() {
+		if path.Len() > 0 && token != "" && strings.Trim(token, "0123456789") == "" {
+			path.WriteString("[" + token + "]")
+			continue
+		}
+		if path.Len() > 0 {
+			path.WriteByte('.')
+		}
+		path.WriteString(token)
+	}
+	return path.String()
+}
+
+// expectedKind returns the JSON kind that decodes into t by default, or 0
+// when t decodes itself or accepts several kinds.
+func expectedKind(t reflect.Type) (jsontext.Kind, string) {
+	if t == nil {
+		return 0, ""
+	}
+	pointer := reflect.PointerTo(t)
+	for _, custom := range []reflect.Type{
+		reflect.TypeFor[json.Unmarshaler](), reflect.TypeFor[json.UnmarshalerFrom](), reflect.TypeFor[encoding.TextUnmarshaler](),
+	} {
+		if t.Implements(custom) || pointer.Implements(custom) {
+			return 0, ""
+		}
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return 't', "true or false"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return '0', "a number"
+	case reflect.String:
+		return '"', "a string"
+	case reflect.Struct, reflect.Map:
+		return '{', "an object"
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return '"', "a string" // base64
+		}
+		return '[', "an array"
+	}
+	return 0, ""
 }
 
 // WriteJSON encodes v as a JSON response with the given status. An encoding

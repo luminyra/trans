@@ -20,8 +20,10 @@ type Options struct {
 // recovered by failing only its RPC with codes.Internal (the panic and stack
 // are logged with slog.Default), then the interceptors and stats handlers in
 // o. The last interceptor calls Validate() error on requests that implement
-// it, including each received stream message. Ordinary validation errors
-// pass through [Public] and typically become Internal. [NewEndpoint] applies
+// it, including each received stream message. A Validate error that is not
+// a veto validation error and has no valid trans.Status, Problem method or
+// gRPC status becomes InvalidArgument with the public message "request is
+// invalid", as with trans.ReadJSON. [NewEndpoint] applies
 // these options; use ServerOptions with a server created
 // another way, such as grpc.NewServer, so native and in-process calls agree.
 func (o Options) ServerOptions() []grpc.ServerOption {
