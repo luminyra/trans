@@ -373,6 +373,15 @@ func TestForwardHeaders(t *testing.T) {
 	if len(g.forward) != len(defaultForwardKeys)+1 {
 		t.Fatalf("forward keys %v", g.forward)
 	}
+	// gRPC metadata carries only printable ASCII; both connection kinds
+	// reject other values the same way.
+	for _, value := range []string{"Bearer caf\xe9", "Bearer a\tb"} {
+		bad := httptest.NewRequest("GET", "/echo/headers", nil)
+		bad.Header.Set("X-Tenant", value)
+		if w := serve(g, bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid X-Tenant header") {
+			t.Fatalf("%q forwarded: %d %s", value, w.Code, w.Body)
+		}
+	}
 
 	// The parent context's metadata is not modified.
 	parent := metadata.NewOutgoingContext(t.Context(), metadata.Pairs("keep", "1"))

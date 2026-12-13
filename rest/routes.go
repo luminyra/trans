@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/luminyra/trans/rest/route"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type adapterKind uint8
@@ -171,7 +173,27 @@ func (g *Gateway) dispatch(w http.ResponseWriter, r *http.Request, b *Binding, p
 	if g.opts.Route != nil {
 		g.opts.Route(r, b.path)
 	}
+	if err := g.checkForwarded(r); err != nil {
+		g.WriteError(w, r, err)
+		return
+	}
 	b.handle(g, w, r, params)
+}
+
+// checkForwarded rejects a forwarded header whose value gRPC metadata
+// cannot carry, so that a remote Conn and in-process calls agree, rather
+// than the remote call failing with Internal.
+func (g *Gateway) checkForwarded(r *http.Request) error {
+	for _, key := range g.forward {
+		for _, v := range r.Header[key.header] {
+			for i := range len(v) {
+				if v[i] < 0x20 || v[i] > 0x7e {
+					return status.Errorf(codes.InvalidArgument, "invalid %s header", key.header)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (g *Gateway) enter() bool {

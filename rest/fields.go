@@ -9,7 +9,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -243,5 +242,5 @@ func parseMessage(text string, msg protoreflect.Message) error {
 	default:
 		raw = []byte(text)
 	}
-	return protojson.Unmarshal(raw, msg.Interface())
+	return requestOptions.Unmarshal(raw, msg.Interface())
 }

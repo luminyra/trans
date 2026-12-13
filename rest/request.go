@@ -309,6 +309,10 @@ func unmarshalBody(msg proto.Message, raw []byte, fields []protoreflect.FieldDes
 	options.AllowPartial = true // Required siblings are outside the request body.
 	switch name := parent.Descriptor().FullName(); {
 	case !isWellKnown(name):
+		if !jsontext.Value(raw).IsValid() {
+			// Only one value may go inside the object built below.
+			return status.Error(codes.InvalidArgument, "invalid ProtoJSON request body")
+		}
 		wrapped := make([]byte, 0, len(raw)+len(field.JSONName())+4)
 		wrapped, _ = jsontext.AppendQuote(append(wrapped, '{'), field.JSONName())
 		raw = append(append(append(wrapped, ':'), raw...), '}')

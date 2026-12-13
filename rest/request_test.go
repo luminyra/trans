@@ -217,3 +217,22 @@ func testRule(t *testing.T, msg proto.Message, body, resume string, path map[str
 	return rule
 }
 
+// A body field accepts exactly one JSON value, not text that becomes valid
+// only inside the gateway's wrapper object.
+func TestBodyFieldSingleValue(t *testing.T) {
+	msg := new(descriptorpb.FileOptions)
+	r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`"p","java_outer_classname":"x"`))
+	err := bindRequest(msg, r, nil, testRule(t, msg, "java_package", "", nil))
+	if status.Code(err) != codes.InvalidArgument || msg.GetJavaPackage() != "" {
+		t.Fatalf("error %v, request %v", err, msg)
+	}
+}
+
+// Message values in the query ignore unknown fields, as the body does.
+func TestQueryMessageUnknownField(t *testing.T) {
+	msg := new(descriptorpb.FileDescriptorProto)
+	r := httptest.NewRequest("GET", "/?options="+url.QueryEscape(`{"zzz":1,"javaPackage":"p"}`), nil)
+	if err := bindRequest(msg, r, nil, testRule(t, msg, "", "", nil)); err != nil || msg.GetOptions().GetJavaPackage() != "p" {
+		t.Fatalf("error %v, request %v", err, msg)
+	}
+}
