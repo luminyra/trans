@@ -18,7 +18,6 @@ require (
 require (
 	github.com/luminyra/conc v0.1.0 // indirect
 	github.com/luminyra/fp v0.2.0 // indirect
-	github.com/luminyra/memo v0.1.1 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
