@@ -53,10 +53,8 @@ fmt: ## Format all Go files
 fmt-check: ## Fail if a Go file is not formatted
 	@files="$$(gofmt -l .)"; if [ -n "$$files" ]; then echo "not formatted (run make fmt):"; echo "$$files"; exit 1; fi
 
-tidy: ## Check each module against published versions or the selected workspace
-	@set -eu; root=$$(pwd); for module in $(MODULES) $(EXAMPLE_MODULES); do (cd "$$module"; \
-		if [ "$$GOWORK" = off ]; then $(GO) mod tidy -diff; \
-		else python3 "$$root/scripts/check-tidy.py" "$(GO)"; fi); done
+tidy: ## Check each module against published versions
+	@set -eu; for module in $(MODULES) $(EXAMPLE_MODULES); do (cd "$$module" && GOWORK=off $(GO) mod tidy -diff); done
 
 vet: ## Run go vet
 	$(call in_modules,$(GO) vet $$pkgs;)
