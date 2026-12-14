@@ -27,6 +27,8 @@ import (
 // such as for a 4xx status.
 type HandlerFunc func(http.ResponseWriter, *http.Request) error
 
+// ServeHTTP calls f and writes the error it returns as the response, unless f
+// has already started the response; it logs the error as described above.
 func (f HandlerFunc) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	response := trackResponse(w)
 	err := f(response, r)

@@ -49,6 +49,7 @@ type CloseError struct {
 	Reason string
 }
 
+// Error returns the close frame as one line, such as "websocket: close 1000: bye".
 func (e *CloseError) Error() string {
 	if e.Reason == "" {
 		return fmt.Sprintf("websocket: close %d", e.Code)

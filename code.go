@@ -11,22 +11,39 @@ import (
 type Code uint32
 
 const (
+	// OK is the success code, not an error.
 	OK Code = iota
+	// Canceled means the operation was canceled, usually by the caller.
 	Canceled
+	// Unknown means the error cannot be mapped to a more specific code.
 	Unknown
+	// InvalidArgument means the request is invalid whatever the state of the system.
 	InvalidArgument
+	// DeadlineExceeded means the deadline passed before the operation finished.
 	DeadlineExceeded
+	// NotFound means a requested entity does not exist.
 	NotFound
+	// AlreadyExists means the entity the caller tried to create already exists.
 	AlreadyExists
+	// PermissionDenied means the caller is authenticated but may not perform the operation.
 	PermissionDenied
+	// ResourceExhausted means a quota or another resource has run out.
 	ResourceExhausted
+	// FailedPrecondition means the system is not in the state the operation requires.
 	FailedPrecondition
+	// Aborted means a concurrency conflict made the operation give up; the caller may retry.
 	Aborted
+	// OutOfRange means the operation went past the valid range, such as reading beyond the end.
 	OutOfRange
+	// Unimplemented means the operation is not implemented or not supported.
 	Unimplemented
+	// Internal means an invariant of the system was broken.
 	Internal
+	// Unavailable means the service is temporarily unavailable; the caller may retry with backoff.
 	Unavailable
+	// DataLoss means unrecoverable data loss or corruption.
 	DataLoss
+	// Unauthenticated means the request lacks valid credentials.
 	Unauthenticated
 )
 
