@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 
 	"github.com/luminyra/trans/sse"
 )
@@ -49,4 +50,27 @@ func ExampleServer_Serve() {
 	//
 	// id: 3
 	// data: {"status":"shipped"}
+}
+
+// Read the events of a streaming HTTP response, such as a model's reply.
+func ExampleReader() {
+	body := strings.NewReader("event: delta\ndata: {\"text\":\"Hel\"}\n\n" +
+		": keep-alive\n\n" +
+		"event: delta\ndata: {\"text\":\"lo\"}\n\n" +
+		"data: [DONE]\n\n")
+	r := sse.NewReader(body)
+	for {
+		e, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("%q %s\n", e.Type, e.Data)
+	}
+	// Output:
+	// "delta" {"text":"Hel"}
+	// "delta" {"text":"lo"}
+	// "" [DONE]
 }

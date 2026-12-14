@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Added
+
+- `sse`: `Reader` parses an event stream on the client side, such as a streaming HTTP API response, as the WHATWG standard specifies: CRLF, LF and CR line ends, a leading byte order mark, comments, multi-line data, event types, persistent event IDs (`LastEventID`) and `retry` (`Retry`). Unlike a browser it also dispatches a final event that the stream ends without a blank line. `MaxEventSize` (`DefaultMaxEventSize`, 8 MiB) bounds an event and a line, reporting `ErrEventTooLarge`. Reading allocates nothing per event once its buffers have grown.
+
 ## [rest 0.3.0] - 2026-12-14
 
 ### Added
