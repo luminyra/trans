@@ -42,7 +42,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy vet fix test race cover bench examples example-check observability proto autobahn check clean
+.PHONY: help fmt fmt-check tidy vet fix test race cover bench programs example-check observability proto autobahn check clean
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -61,8 +61,11 @@ tidy: ## Check each module against published versions or the selected workspace
 vet: ## Run go vet
 	$(call in_modules,$(GO) vet $$pkgs;)
 
-fix: ## Show the modernizations go fix would apply
-	$(call in_modules,$(GO) fix -diff $$pkgs;)
+fix: ## Fail if go fix would change a file in any module (the CI gate)
+	@status=0; for mod in $$(find . -name go.mod -not -path './.git/*' | sort); do \
+		dir=$$(dirname "$$mod"); out=$$(cd "$$dir" && $(GO) fix -diff ./...); \
+		if [ -n "$$out" ]; then printf '%s\n' "$$out"; status=1; fi; \
+	done; exit $$status
 
 test: ## Run the tests
 	$(call in_modules,$(GO) test -count=1 $$pkgs;)
@@ -84,8 +87,7 @@ bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... >> "$$root/bench.txt";,. rpc rest)
 	@cat bench.txt
 
-examples: ## Run the public examples and the programs under examples/
-	$(call in_modules,$(GO) test -v -count=1 -run='^Example' $$pkgs | grep -v '^=== RUN';,$(MODULES) $(EXAMPLE_MODULES))
+programs: ## Run the standalone example programs
 	$(call in_modules,$(GO) run .;,examples/health)
 
 proto: ## Lint the annotations and check the committed descriptors
@@ -108,7 +110,7 @@ observability: ## Verify the HTTP-to-gRPC trace and log example
 autobahn: ## Run the Autobahn WebSocket conformance suite against ws in Docker
 	cd ws && $(GO) vet -tags autobahn . && $(GO) test -tags autobahn -run '^TestAutobahn' -count=1 -timeout 40m -v .
 
-check: fmt-check tidy vet cover proto example-check ## Run the same checks as CI
+check: fmt-check tidy vet fix cover proto example-check programs ## Run the same checks as CI
 
 clean: ## Remove files created by bench
 	rm -f coverage.out bench.txt
