@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -64,6 +65,54 @@ func BenchmarkEcho(b *testing.B) {
 				}
 				if _, _, err := conn.ReadMessage(); err != nil {
 					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkWriteBatch writes 16 messages of 64 bytes from a server Conn to a
+// loopback TCP peer that discards them, one call per message or one batch.
+func BenchmarkWriteBatch(b *testing.B) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			peer, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go io.Copy(io.Discard, peer)
+		}
+	}()
+	messages := make([][]byte, 16)
+	for i := range messages {
+		messages[i] = []byte(strings.Repeat("x", 64))
+	}
+	for _, name := range []string{"WriteMessage", "WriteMessages"} {
+		b.Run(name, func(b *testing.B) {
+			nc, err := net.Dial("tcp", ln.Addr().String())
+			if err != nil {
+				b.Fatal(err)
+			}
+			conn := newConn(nc, nil, false, 1<<20, "")
+			defer conn.Close()
+			b.SetBytes(int64(len(messages) * 64))
+			b.ReportAllocs()
+			for b.Loop() {
+				if name == "WriteMessages" {
+					if err := conn.WriteMessages(Binary, messages); err != nil {
+						b.Fatal(err)
+					}
+					continue
+				}
+				for _, m := range messages {
+					if err := conn.WriteMessage(Binary, m); err != nil {
+						b.Fatal(err)
+					}
 				}
 			}
 		})

@@ -1,7 +1,6 @@
 package ws
 
 import (
-	"bufio"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -78,6 +77,39 @@ const copyLimit = 4 << 10
 // cannot reserve MaxMessageBytes by declaring a length it never sends.
 const readChunk = 64 << 10
 
+// aheadSize is the size of the field in each Conn that receives the first
+// read of a frame header. A small message arrives in it with one read, and
+// an idle connection waits on it instead of a pooled buffer.
+const aheadSize = 128
+
+// readBufSize is the size of the pooled buffers that receive the rest of a
+// frame. A frame needing at least this many more bytes is read directly
+// into the message.
+const readBufSize = 4 << 10
+
+// writeBufSize is the size of the pooled buffers that frames are assembled
+// in. It holds a frame header and copyLimit bytes of payload, with room
+// for several small messages of a batch.
+const writeBufSize = 8 << 10
+
+// The pools hold buffers only while a frame is being read or written, so an
+// idle connection holds none.
+var (
+	readBufs = sync.Pool{New: func() any {
+		b := make([]byte, readBufSize)
+		return &b
+	}}
+	writeBufs = sync.Pool{New: func() any {
+		return &writeBuf{b: make([]byte, 0, writeBufSize)}
+	}}
+)
+
+// writeBuf is a pooled frame buffer with the vector of a gathered write.
+type writeBuf struct {
+	b    []byte
+	vecs net.Buffers
+}
+
 var (
 	errInvalidText   = errors.New("websocket: invalid UTF-8 in text")
 	errMessageTooBig = errors.New("websocket: message too big")
@@ -100,7 +132,6 @@ func (e protocolError) Error() string { return "websocket: protocol error: " + s
 // 1007 or 1009).
 type Conn struct {
 	conn   net.Conn
-	r      *bufio.Reader
 	client bool // masks what it sends and rejects masked frames
 	// autoReply answers a close frame and fails the connection with a close
 	// frame before a read error returns: always for a client, and for a
@@ -113,6 +144,11 @@ type Conn struct {
 
 	// Reader state, owned by the goroutine in ReadMessage.
 	readErr error
+	// unread holds bytes received beyond what the reader has consumed: in
+	// ahead, in rbuf, or left over from the handshake. It is nil when empty.
+	unread  []byte
+	rbuf    *[]byte // pooled buffer under unread, or nil
+	ahead   [aheadSize]byte
 	header  [14]byte
 	control [maxControlPayload]byte
 	// onPing handles a ping payload and reports whether to answer it.
@@ -127,20 +163,22 @@ type Conn struct {
 	// wlock serializes frames. A channel lets a waiting writer give up at
 	// its deadline instead of waiting behind a slow message.
 	wlock     chan struct{}
-	wbuf      []byte // guarded by wlock
-	closeSent bool   // guarded by wlock
-	writeErr  error  // guarded by wlock
+	closeSent bool  // guarded by wlock
+	writeErr  error // guarded by wlock
 
 	closed    chan struct{}
 	closeOnce sync.Once
 }
 
-func newConn(conn net.Conn, r *bufio.Reader, client bool, limit int64, subprotocol string) *Conn {
-	if r == nil {
-		r = bufio.NewReader(conn)
+// newConn returns a Conn on conn. The reader consumes buffered, bytes that
+// arrived with the handshake, before reading from conn; newConn keeps the
+// slice.
+func newConn(conn net.Conn, buffered []byte, client bool, limit int64, subprotocol string) *Conn {
+	if len(buffered) == 0 {
+		buffered = nil
 	}
 	return &Conn{
-		conn: conn, r: r, client: client, autoReply: client, limit: limit, subprotocol: subprotocol,
+		conn: conn, unread: buffered, client: client, autoReply: client, limit: limit, subprotocol: subprotocol,
 		controlTimeout: time.Second,
 		wlock:          make(chan struct{}, 1),
 		closed:         make(chan struct{}),
@@ -150,11 +188,18 @@ func newConn(conn net.Conn, r *bufio.Reader, client bool, limit int64, subprotoc
 // Subprotocol returns the subprotocol the server selected, or "".
 func (c *Conn) Subprotocol() string { return c.subprotocol }
 
+// RemoteAddr returns the address of the peer.
+func (c *Conn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
+
+// LocalAddr returns the local address of the connection.
+func (c *Conn) LocalAddr() net.Addr { return c.conn.LocalAddr() }
+
 // SetReadDeadline sets the deadline for ReadMessage. A read that times out
 // leaves the connection unusable, as a partial frame may have been read.
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
-// SetWriteDeadline sets the deadline for WriteMessage and WriteClose.
+// SetWriteDeadline sets the deadline for WriteMessage, WriteMessages and
+// WriteClose.
 // A zero value means no deadline.
 func (c *Conn) SetWriteDeadline(t time.Time) error {
 	var nanos int64
@@ -193,6 +238,26 @@ func (c *Conn) WriteMessage(kind MessageType, data []byte) error {
 		return fmt.Errorf("websocket: invalid message type %d", kind)
 	}
 	return c.writeFrame(byte(kind), data, c.deadline())
+}
+
+// WriteMessages sends messages of one kind, each as a single frame, with
+// as few writes to the network as it can: one system call for a batch whose
+// frames fit in its buffers, which hold at least 8 KiB. Larger server
+// payloads go out in the same writev call without being copied. The frames
+// follow each other with no frame of another writer between them; the write
+// deadline applies to the whole batch. On an error some of the messages may
+// have been sent, and the connection is unusable for writing, as after a
+// failed WriteMessage. An empty batch sends nothing.
+func (c *Conn) WriteMessages(kind MessageType, messages [][]byte) error {
+	if kind != Text && kind != Binary {
+		return fmt.Errorf("websocket: invalid message type %d", kind)
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return c.withWriteLock(false, c.deadline(), func() error {
+		return c.writeBatchLocked(byte(kind), messages)
+	})
 }
 
 // WriteClose starts the closing handshake. Keep calling ReadMessage until it
@@ -244,6 +309,15 @@ func (c *Conn) lock(deadline time.Time) error {
 // writeFrame sends one final frame. After a close frame, it refuses others.
 // A failed write leaves the connection unusable for writing.
 func (c *Conn) writeFrame(op byte, payload []byte, deadline time.Time) error {
+	return c.withWriteLock(op == opClose, deadline, func() error {
+		return c.writeLocked(op, payload)
+	})
+}
+
+// withWriteLock runs write under the write lock with the write deadline set,
+// unless an earlier write failed or sent a close frame. closing records that
+// write sends a close frame.
+func (c *Conn) withWriteLock(closing bool, deadline time.Time, write func() error) error {
 	if err := c.lock(deadline); err != nil {
 		return err
 	}
@@ -256,21 +330,21 @@ func (c *Conn) writeFrame(op byte, payload []byte, deadline time.Time) error {
 	}
 	err := c.conn.SetWriteDeadline(deadline)
 	if err == nil {
-		err = c.writeLocked(op, payload)
+		err = write()
 	}
 	if err != nil {
 		c.writeErr = err
 		return err
 	}
-	c.closeSent = op == opClose
+	c.closeSent = closing
 	return nil
 }
 
-func (c *Conn) writeLocked(op byte, payload []byte) error {
-	if c.wbuf == nil {
-		c.wbuf = make([]byte, 0, 14+copyLimit)
-	}
-	b := append(c.wbuf[:0], 0x80|op)
+// appendFrame appends a final frame with payload to b: the whole frame for
+// a client, which masks the payload, and for a server payload of at most
+// copyLimit bytes; otherwise only the header, and it reports false.
+func (c *Conn) appendFrame(b []byte, op byte, payload []byte) ([]byte, bool) {
+	b = append(b, 0x80|op)
 	var maskBit byte
 	if c.client {
 		maskBit = 0x80
@@ -291,19 +365,73 @@ func (c *Conn) writeLocked(op byte, payload []byte) error {
 		start := len(b)
 		b = append(b, payload...)
 		mask(key, 0, b[start:])
-		_, err := c.conn.Write(b)
-		if cap(b) <= 14+copyLimit {
-			c.wbuf = b
-		}
-		return err
+		return b, true
 	}
 	if len(payload) <= copyLimit {
-		b = append(b, payload...)
+		return append(b, payload...), true
+	}
+	return b, false
+}
+
+// writeLocked writes one frame with a single write or writev call, from a
+// pooled buffer.
+func (c *Conn) writeLocked(op byte, payload []byte) error {
+	w := writeBufs.Get().(*writeBuf)
+	defer writeBufs.Put(w)
+	b, whole := c.appendFrame(w.b[:0], op, payload)
+	if whole {
 		_, err := c.conn.Write(b)
 		return err
 	}
-	buffers := net.Buffers{b, payload}
-	_, err := buffers.WriteTo(c.conn)
+	w.vecs = append(w.vecs[:0], b, payload)
+	return w.writeVecs(c.conn)
+}
+
+// writeBatchLocked writes frames for messages. Frames are assembled in the
+// pooled buffer; a server payload larger than copyLimit goes out as its own
+// element of a writev call, and a batch larger than the buffer continues in
+// buffers allocated for this call.
+func (c *Conn) writeBatchLocked(op byte, messages [][]byte) error {
+	w := writeBufs.Get().(*writeBuf)
+	defer writeBufs.Put(w)
+	b, vecs := w.b[:0], w.vecs[:0]
+	start := 0 // of the frames in b not yet in vecs
+	for _, payload := range messages {
+		if room := cap(b) - len(b); room < 14+len(payload) && (c.client || len(payload) <= copyLimit || room < 14) {
+			// Continue in a new buffer, leaving b's frames in place.
+			if len(b) > start {
+				vecs = append(vecs, b[start:])
+			}
+			size := writeBufSize
+			if c.client || len(payload) <= copyLimit {
+				size = max(size, 14+len(payload))
+			}
+			b, start = make([]byte, 0, size), 0
+		}
+		var whole bool
+		b, whole = c.appendFrame(b, op, payload)
+		if !whole {
+			vecs = append(vecs, b[start:], payload)
+			start = len(b)
+		}
+	}
+	if len(vecs) == 0 {
+		_, err := c.conn.Write(b)
+		return err
+	}
+	if len(b) > start {
+		vecs = append(vecs, b[start:])
+	}
+	w.vecs = vecs
+	return w.writeVecs(c.conn)
+}
+
+// writeVecs writes w.vecs and then drops their references.
+func (w *writeBuf) writeVecs(conn net.Conn) error {
+	buffers := w.vecs
+	_, err := buffers.WriteTo(conn)
+	clear(w.vecs)
+	w.vecs = w.vecs[:0]
 	return err
 }
 
@@ -317,6 +445,8 @@ func (c *Conn) ReadMessage() (MessageType, []byte, error) {
 	kind, data, err := c.readMessage()
 	if err != nil {
 		c.readErr = err
+		c.unread = nil
+		c.releaseReadBuf()
 		if code := failCode(err); c.autoReply && code != 0 {
 			_ = c.writeClose(code, "", time.Now().Add(c.controlTimeout))
 		}
@@ -412,7 +542,7 @@ func (c *Conn) readMessage() (MessageType, []byte, error) {
 func (c *Conn) readHeader() (frameHeader, error) {
 	var h frameHeader
 	b := c.header[:2]
-	if _, err := io.ReadFull(c.r, b); err != nil {
+	if err := c.read(b, true); err != nil {
 		return h, err
 	}
 	if b[0]&0x70 != 0 {
@@ -439,7 +569,7 @@ func (c *Conn) readHeader() (frameHeader, error) {
 	switch h.length {
 	case 126:
 		ext := c.header[2:4]
-		if err := c.readFull(ext); err != nil {
+		if err := c.readHeaderFull(ext); err != nil {
 			return h, err
 		}
 		h.length = int64(binary.BigEndian.Uint16(ext))
@@ -448,7 +578,7 @@ func (c *Conn) readHeader() (frameHeader, error) {
 		}
 	case 127:
 		ext := c.header[2:10]
-		if err := c.readFull(ext); err != nil {
+		if err := c.readHeaderFull(ext); err != nil {
 			return h, err
 		}
 		n := binary.BigEndian.Uint64(ext)
@@ -461,7 +591,7 @@ func (c *Conn) readHeader() (frameHeader, error) {
 		h.length = int64(n)
 	}
 	if h.masked {
-		if err := c.readFull(h.key[:]); err != nil {
+		if err := c.readHeaderFull(h.key[:]); err != nil {
 			return h, err
 		}
 	}
@@ -502,13 +632,83 @@ func (c *Conn) readPayload(msg []byte, h frameHeader) ([]byte, error) {
 	return msg, nil
 }
 
-// readFull reads inside a frame, where the end of input is unexpected.
-func (c *Conn) readFull(b []byte) error {
-	_, err := io.ReadFull(c.r, b)
+// readFull reads inside a frame payload, where the end of input is
+// unexpected.
+func (c *Conn) readFull(b []byte) error { return unexpectedEOF(c.read(b, false)) }
+
+// readHeaderFull reads inside a frame header, where the end of input is
+// unexpected.
+func (c *Conn) readHeaderFull(b []byte) error { return unexpectedEOF(c.read(b, true)) }
+
+func unexpectedEOF(err error) error {
 	if err == io.EOF {
-		err = io.ErrUnexpectedEOF
+		return io.ErrUnexpectedEOF
 	}
 	return err
+}
+
+// read fills b as io.ReadFull does: first from the bytes read ahead, then
+// from the connection. A header read waits in c.ahead, so an idle
+// connection holds no pooled buffer; a payload read borrows one from the
+// pool, or reads directly into b when b needs at least readBufSize more
+// bytes. Bytes read beyond b stay in c.unread, and a pooled buffer goes
+// back to the pool once they are consumed.
+func (c *Conn) read(b []byte, header bool) error {
+	n := copy(b, c.unread)
+	c.consume(n)
+	if n == len(b) {
+		return nil
+	}
+	rest := b[n:]
+	if len(rest) >= readBufSize {
+		m, err := io.ReadFull(c.conn, rest)
+		return readErr(n+m, err)
+	}
+	// c.unread is empty here: it was copied into b.
+	buf := c.ahead[:]
+	if !header || len(rest) > len(buf) {
+		c.rbuf = readBufs.Get().(*[]byte)
+		buf = *c.rbuf
+	}
+	m, err := io.ReadAtLeast(c.conn, buf, len(rest))
+	k := copy(rest, buf[:m])
+	if err != nil {
+		c.releaseReadBuf()
+		return readErr(n+m, err)
+	}
+	if m > k {
+		c.unread = buf[k:m]
+	} else {
+		c.releaseReadBuf()
+	}
+	return nil
+}
+
+// readErr returns the error of io.ReadFull after n bytes in total.
+func readErr(n int, err error) error {
+	if n > 0 && err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+// consume drops the first n bytes of c.unread.
+func (c *Conn) consume(n int) {
+	if n == 0 && c.unread != nil {
+		return
+	}
+	c.unread = c.unread[n:]
+	if len(c.unread) == 0 {
+		c.unread = nil
+		c.releaseReadBuf()
+	}
+}
+
+func (c *Conn) releaseReadBuf() {
+	if c.rbuf != nil {
+		readBufs.Put(c.rbuf)
+		c.rbuf = nil
+	}
 }
 
 func (c *Conn) answerPing(payload []byte) error {

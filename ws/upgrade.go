@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -64,12 +63,29 @@ func upgrade(w http.ResponseWriter, r *http.Request, header http.Header, checkOr
 	// Read the rest from the connection itself: the hijacked reader still
 	// reports read errors to net/http, which then cancels the request
 	// context before the session can record why it ended.
-	var reader *bufio.Reader
+	var buffered []byte
 	if n := rw.Reader.Buffered(); n > 0 {
-		buffered, _ := rw.Reader.Peek(n)
-		reader = bufio.NewReader(io.MultiReader(bytes.NewReader(bytes.Clone(buffered)), netConn))
+		b, _ := rw.Reader.Peek(n)
+		buffered = bytes.Clone(b)
 	}
-	return newConn(netConn, reader, false, limit, header.Get("Sec-Websocket-Protocol")), nil
+	releaseBuffers(rw)
+	return newConn(netConn, buffered, false, limit, header.Get("Sec-Websocket-Protocol")), nil
+}
+
+// releaseBuffers drops the 4 KiB buffers of the hijacked reader and writer,
+// which belong to the caller of Hijack. net/http keeps pointers to them
+// while the handler runs, so a handler that serves the connection would
+// otherwise hold 8 KiB it never uses.
+func releaseBuffers(rw *bufio.ReadWriter) {
+	if rw == nil {
+		return
+	}
+	if rw.Reader != nil {
+		*rw.Reader = bufio.Reader{}
+	}
+	if rw.Writer != nil {
+		*rw.Writer = bufio.Writer{}
+	}
 }
 
 // hasToken reports whether a comma-separated header lists token, ignoring case.

@@ -1,7 +1,6 @@
 package ws
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -415,7 +414,7 @@ func TestWriteDeadlines(t *testing.T) {
 }
 
 func TestDeadlineErrorStopsWriter(t *testing.T) {
-	c := newConn(failingDeadline{}, bufio.NewReader(strings.NewReader("")), false, 1, "")
+	c := newConn(failingDeadline{}, nil, false, 1, "")
 	if err := c.WriteMessage(Text, nil); err == nil || c.WriteMessage(Text, nil) != err {
 		t.Fatalf("write = %v", err)
 	}

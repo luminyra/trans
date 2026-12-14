@@ -30,11 +30,13 @@ names the module it affects when that is not the root module.
 - `rest`: `Gateway.Replace`, `Gateway.ReplaceAll` and `Gateway.Remove` add, replace and remove route-only services (no `Install`) at run time. Each call checks everything first and publishes the new route table in one atomic step; `ReplaceAll` lets a route move between services in one reload.
 - `rest`: `Options.GRPCWeb` serves gRPC-Web (`application/grpc-web`, `application/grpc-web-text`, with or without `+proto`) at `/package.Service/Method` for registered services reached through a connection. Messages are forwarded as wire bytes without decoding; unary and server-streaming calls work over HTTP/1.1 and HTTP/2, with the status in a trailer frame. `ForwardHeaders`, `ResponseHeaders`, `MaxRequestBytes`, `UnaryTimeout`, `CrossOrigin` and `Shutdown` apply.
 - `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
+- `ws`: `Conn.WriteMessages` sends a batch of messages of one kind under one write lock and deadline, with one system call where the frames fit its buffers; larger server payloads join the same writev call without a copy. `Conn.RemoteAddr` and `Conn.LocalAddr` return the connection's addresses.
 
 ### Changed
 
 - Requires `resil` v0.4.0.
 - **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
+- `ws`: an idle `Conn` holds no read or write buffer. Headers are read into a 128-byte field of the connection, the rest of a frame into a pooled buffer returned once its bytes are consumed, and frames are assembled in pooled buffers; `Upgrade` and `Serve` also drop the hijacked `bufio` buffers that `net/http` keeps while the handler runs. A server connection waiting in `ReadMessage` uses about 12.6 KB instead of 24.9 KB, including its goroutine stack.
 - **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
 
 ## [proto 0.3.1] - 2026-12-14

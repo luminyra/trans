@@ -184,6 +184,8 @@ func (d *Dialer) handshake(ctx context.Context, netConn net.Conn, target *url.UR
 	if limit <= 0 {
 		limit = 1 << 20
 	}
-	conn := newConn(stream, r, true, limit, chosen)
+	// The reader may hold frames the server sent after its response.
+	buffered, _ := r.Peek(r.Buffered())
+	conn := newConn(stream, bytes.Clone(buffered), true, limit, chosen)
 	return conn, resp, nil
 }
