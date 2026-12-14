@@ -4,9 +4,9 @@
 
 | Use case | Module | What it provides |
 | --- | --- | --- |
-| Plain HTTP | `github.com/luminyra/trans` | JSON helpers and the shared error model, using the standard library, errs, and veto |
+| Plain HTTP | `github.com/luminyra/trans` | JSON helpers, the shared error model, rate limit, bulkhead, timeout and CORS middleware, and resilient client transports, using the standard library, errs, veto and resil |
 | Native gRPC | `github.com/luminyra/trans/rpc` | Endpoints, clients, discovery and interceptors in `rpc/mw` |
-| HTTP from a Protobuf contract | `github.com/luminyra/trans/rest` | HTTP/JSON, raw bodies, HTTP streaming, SSE and WebSocket bindings |
+| HTTP from a Protobuf contract | `github.com/luminyra/trans/rest` | HTTP/JSON, raw bodies, HTTP streaming, SSE, WebSocket and gRPC-Web, from generated bindings or descriptors at run time |
 
 ### Plain HTTP
 
@@ -282,6 +282,55 @@ server := rest.NewServer(rest.ServerOptions{
 })
 ```
 
+### Protect an HTTP service from overload
+
+The root module has HTTP middleware over the [resil](https://github.com/luminyra/resil) limiters, for `rest.ServerOptions.HTTPMiddleware` or any `net/http` router:
+
+```go
+perClient, _ := resil.NewKeyedLimiter(resil.LimiterConfig{Rate: 20, Burst: 40}, 100_000)
+slots, _ := resil.NewBulkhead(resil.BulkheadConfig{MaxConcurrent: 512})
+handler := trans.Chain(mux,
+	trans.TrustProxies(netip.MustParsePrefix("10.0.0.0/8")), // RemoteAddr is the client
+	trans.LimitKeyed(perClient, nil),                         // 429 per client IP
+	trans.Bulkhead(slots),                                    // 503 beyond 512 at once
+	trans.Timeout(10*time.Second))                            // 504 when the handler runs out of time
+```
+
+`trans.Limit(limiter)` applies one rate to every request. `trans.LimitKeyed` gives each caller its own bucket: the key function names the caller, such as an account or an API key, and `nil` uses `trans.RemoteIP`. A request for which the key is `""` is not limited. A request waits for a token or a slot up to the limiter's `MaxWait`, then gets a 429 (`RESOURCE_EXHAUSTED`) or 503 (`UNAVAILABLE`) problem; resil does not report when the next token is due, so no `Retry-After` is sent.
+
+`trans.Timeout` gives the handler a context that ends after the duration and makes a body read that is still blocked fail, so a stalled upload cannot hold the handler. It never abandons a running handler and does not buffer the response, unlike `http.TimeoutHandler`; a handler that returns without writing after the deadline gets a 504 problem. Leave probes and long-lived streams, such as Server-Sent Events, outside these middleware.
+
+### Allow browsers from other origins
+
+`trans.CORS` answers preflights and adds the CORS headers for the origins you list. A pattern such as `https://*.example.com` admits every subdomain; `CORSConfig.AllowOrigin` decides origins the list does not name, such as those each tenant registered.
+
+```go
+cors := trans.CORS(trans.CORSConfig{
+	AllowedOrigins:   []string{"https://app.example.com", "https://*.preview.example.com"},
+	AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE"},
+	AllowedHeaders:   []string{"Content-Type", "Authorization"},
+	ExposedHeaders:   []string{"ETag", "Location"},
+	AllowCredentials: true,
+	MaxAge:           10 * time.Minute,
+})
+handler := trans.Chain(mux, cors)
+```
+
+A preflight from an admitted origin, for an admitted method and headers, gets 204 and never reaches the handler; any other preflight gets a 403 problem. Other requests always reach the handler, with the CORS headers only for admitted origins, so same-origin requests, which may carry `Origin` too, are unaffected. Every response gets `Vary: Origin`. Without `AllowedMethods` a preflight admits GET, HEAD and POST, and without `AllowedHeaders` the safelisted headers and `Content-Type`; `"*"` admits any. `"*"` as an origin cannot be combined with credentials. `CORS` panics on an invalid configuration; call `CORSConfig.Validate` first when it comes from a file. CORS controls what pages may read, not what they may send: keep `http.CrossOriginProtection` or tokens against cross-site request forgery.
+
+### Call HTTP services
+
+The client-side counterparts of the `rpc/mw` client interceptors wrap an `http.RoundTripper`:
+
+```go
+client := &http.Client{Transport: trans.ChainClient(nil, // nil is http.DefaultTransport
+	trans.ClientRetry(resil.Retry{Attempts: 3, Jitter: 0.2}),
+	trans.ClientBreaker(resil.BreakerConfig{FailureRate: 0.5, Window: 10 * time.Second, MinRequests: 20}),
+	trans.ClientTimeout(2*time.Second))} // per attempt; put it first to bound them all
+```
+
+`ClientRetry` retries only requests that can be sent again: GET, HEAD, OPTIONS, TRACE, PUT and DELETE, or any method with an `Idempotency-Key` header, without a body or with one that `GetBody` replays, as `http.NewRequest` sets up for byte and string readers. It retries transport errors and 429, 502, 503 and 504 responses; set `resil.Retry.Retryable` to choose, where a response appears as an error with an `HTTPStatus() int` method. A `Retry-After` header replaces the backoff, and when it asks for longer than `MaxDelay` or the request's deadline allows, the response is returned instead. `ClientBreaker` keeps a breaker per host and counts transport errors and 5xx responses as failures; while it is open, requests fail at once with an error that matches `resil.ErrOpen` and maps to 503. `ClientTimeout` covers reading the body too, and its error matches `resil.ErrTimeout`, so the retry and the breaker treat an attempt that took too long as a failure but leave a request its caller cancelled alone. `ClientRetry` and `ClientBreaker` panic on an invalid configuration.
+
 ### Log every call
 
 ```go
@@ -293,6 +342,58 @@ mw.Log(logger, mw.LogConfig{})
 ### Call a server in another process
 
 Set `Options.Conn` to a `*grpc.ClientConn`. Browser bindings then call through that connection instead of in-process, and the remote server's options apply as usual. A gateway that only fronts a remote server needs no gRPC server of its own: create it with `rest.New(nil, opts)` and register services without `Install`.
+
+### Serve TLS and HTTP/2
+
+`rest.Server` serves HTTP/1 by default. Give it a `TLSConfig` to serve TLS, and HTTP/2 is negotiated with ALPN; use `GetCertificate` to rotate certificates without a restart:
+
+```go
+server := rest.NewServer(rest.ServerOptions{
+	GRPCAddr: ":9090", HTTPAddr: ":8443",
+	TLSConfig:      &tls.Config{GetCertificate: certs.Get},
+	HTTP2:          &http.HTTP2Config{MaxConcurrentStreams: 250},
+	MaxHeaderBytes: 64 << 10,
+})
+```
+
+Behind a load balancer that speaks HTTP/2 without TLS, add `UnencryptedHTTP2` to `Protocols`:
+
+```go
+var protocols http.Protocols
+protocols.SetHTTP1(true)
+protocols.SetUnencryptedHTTP2(true)
+server := rest.NewServer(rest.ServerOptions{HTTPAddr: ":8080", Protocols: &protocols})
+```
+
+### Front services from descriptors
+
+A gateway that fronts services it was not compiled with builds their bindings from descriptors. Load them from a descriptor set (`buf build -o api.binpb`, or `protoc --descriptor_set_out --include_imports`) or from the server's reflection, and install them with `Replace` or `ReplaceAll`, which a reload can call again:
+
+```go
+conn, _ := rpc.Dial("dns:///orders:9090", rpc.ClientOptions{})
+gw := rest.New(nil, rest.Options{GRPCWeb: true})
+
+reload := func(ctx context.Context) error {
+	files, err := rest.ReflectFiles(ctx, conn, "orders.v1.OrderService")
+	// or: var set descriptorpb.FileDescriptorSet; proto.Unmarshal(data, &set); files, err := protodesc.NewFiles(&set)
+	if err != nil {
+		return err
+	}
+	services, err := rest.DynamicServices(files, conn, "orders.v1.OrderService")
+	if err != nil {
+		return err
+	}
+	return gw.ReplaceAll(services...)
+}
+```
+
+The bindings read the same `google.api.http`, `trans.v1.sse` and `trans.v1.ws` options as the generator, reject the same mistakes, and behave as generated bindings do: the same routing, errors, forwarded headers, timeouts and limits. Each service calls its own connection, so one gateway can front many backends. `Replace` checks every service before it changes anything and swaps the route table in one step, so a request sees either the old routes or the new ones; requests in progress finish on the binding they matched, so close a replaced connection only after they drain. `ReplaceAll` removes the replaceable services it does not list, and a route may move from one service to another in the same call. Services added with `Register` cannot be replaced or removed.
+
+Dynamic bindings use dynamicpb messages, which cost about a quarter more allocations than generated types; see Performance. Over the in-process connection they cannot work, so give them a real connection.
+
+### Serve gRPC-Web
+
+Set `Options.GRPCWeb` and browsers can use a gRPC-Web client, such as grpc-web or Connect's gRPC-Web transport, against the same gateway, at `/package.Service/Method`. It serves the services the gateway reaches through a connection: services from `DynamicService`, including methods without HTTP options, and every registered service when `Options.Conn` is set. The gateway forwards each message as its wire bytes, without decoding it, and puts the status in a trailer frame at the end of the body, so unary and server-streaming calls work over HTTP/1.1. Both `application/grpc-web` and the base64 `application/grpc-web-text` are supported; compressed messages are not. Status messages and details pass through the same filtering as HTTP errors, and only the metadata that `ResponseHeaders` lists reaches the browser, as headers or trailers. Clients send metadata as headers, which `ForwardHeaders` must list. A cross-origin client needs a CORS policy, for example in `WrapGateway`, and its origin in `CrossOrigin`. Services that run in-process answer `Unimplemented`; to serve them over gRPC-Web, point a gateway's `Options.Conn` at their gRPC listener.
 
 ### Share interceptors and telemetry
 
@@ -608,7 +709,7 @@ scope. `mw.Authorize` calls its check for every method that is not public, with
 no scopes for `{}`, so the check must also reject an anonymous caller. Omission returns `PermissionDenied`. The standard gRPC health methods
 are public. Tenant identity comes from the verified token's `tid` claim.
 
-`mw.Authenticate` skips public methods and turns a failure into `Unauthenticated`, or `PermissionDenied` for an error with a `Forbidden() bool` method. When the credential could not be checked, such as `seal.ErrKeysUnavailable` or another error whose `HTTPStatus()` is 5xx, it returns `Unavailable`, so clients retry instead of signing out. The status message is generic; the returned error wraps your function's error, so `mw.Log` placed before `mw.Authenticate` records the cause. `mw.Limit`, `mw.Bulkhead` and `mw.Deadline` leave the gRPC health methods alone, so probes succeed under load. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
+`mw.Authenticate` skips public methods and turns a failure into `Unauthenticated`, or `PermissionDenied` for an error with a `Forbidden() bool` method. When the credential could not be checked, such as `seal.ErrKeysUnavailable` or another error whose `HTTPStatus()` is 5xx, it returns `Unavailable`, so clients retry instead of signing out. The status message is generic; the returned error wraps your function's error, so `mw.Log` placed before `mw.Authenticate` records the cause. `mw.Limit`, `mw.LimitKeyed`, `mw.Bulkhead` and `mw.Deadline` leave the gRPC health methods alone, so probes succeed under load. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
 
 ```go
 unary, stream := mw.ServerChain(mw.Recover(logger),
@@ -620,6 +721,8 @@ unary, stream := mw.ServerChain(mw.Recover(logger),
     }),
     mw.Authorize(seal.RequireScopes))
 ```
+
+`mw.LimitKeyed(limiter, key)` gives each caller its own rate limit from a `resil.KeyedLimiter`. The key function receives the context and the full method name and returns the caller's key, such as the account that `mw.Identify` put in the context; `nil` uses `mw.PeerIP`, the client's IP address, which on gateway calls is the browser's address after trusted proxies. A call whose key is `""`, such as one over a Unix socket or in-process with `PeerIP`, is not limited. Rejections return `ResourceExhausted`, like `mw.Limit`.
 
 Use `mw.Bearer` on the outgoing connection with a token source such as
 `seal.Forward`. `mw.Propagate` selects `x-request-id` by default. For legacy
@@ -699,6 +802,7 @@ correlate logs with traces on these routes, wrap the router with
 - **JSON.** HTTP, SSE and WebSocket use the same ProtoJSON options: responses include fields with default values and requests ignore unknown fields.
 - **SSE.** A stream waits up to 250 ms (`sse.Server.InitialResponseDelay`) for the first event or an error before committing the response, and sends a `:` heartbeat after 15 s of silence (`HeartbeatInterval`). Errors after the stream starts end it. The response sets `X-Accel-Buffering: no`, so nginx forwards each event without buffering.
 - **WebSocket.** The server pings every 30 s (`ws.Server.PingInterval`) so proxies keep idle sessions open, and closes with 1001 a session that sends neither a message nor a pong for twice that time (`ReadTimeout`). When the inbound queue is full, reading pauses for up to 250 ms (`ws.Server.QueueWait`) before closing with 1013; messages that arrive while the stream is still opening wait for it without that limit. A `Stream` that implements `ws.BinaryStream` (a `Binary() bool` method returning true) exchanges binary messages, and an error that implements `ws.CloseCoder` with code 1007, 1008, 1011, 1013 or an application code from 4000 to 4999 closes the session with that code. An empty text message half-closes the upstream with `CloseSend`; the connection closes with 1000 once the RPC returns.
+- **Dynamic bindings and gRPC-Web.** Dynamic bindings share the code of the generated ones: each binding kind is a function of a request factory, a response factory and a call, which the generic constructors fill with generated types and `DynamicService` with dynamicpb types and `ClientConn.Invoke` or `NewStream`. The route table is immutable and published with an atomic pointer, so `Replace` costs nothing on the request path. gRPC-Web calls use a codec that passes message bytes through, so the gateway needs no message types for them.
 - **Your responsibilities.** The application owns listeners, authentication and authorization. Unary calls pass through unary interceptors, streams through stream interceptors. Browsers' `EventSource` and `WebSocket` cannot set headers, so authenticate them with cookies or similar at the HTTP entry.
 
 ## Performance
@@ -707,13 +811,31 @@ Measured with the benchmarks in this repository (`make bench`; Go 1.27, darwin/a
 
 | Setup | Time | Allocations |
 | --- | --- | --- |
-| Health check through the gateway, in-process | 0.69 µs | 37 |
+| Health check through the gateway, in-process | 3.2 µs | 61 |
 | … through a loopback gRPC connection | 35 µs | — |
-| Unary GET with five query parameters, upstream stubbed | 5.6 µs | 75 |
-| … behind 500 routes that share its `/v1` prefix | 5.8 µs | 75 |
-| Route miss among 500 routes | 0.41 µs | 9 |
-| SSE event from an in-process stream, ProtoJSON included | 0.67 µs | 4 |
+| Unary GET with five query parameters, upstream stubbed | 6.9 µs | 94 |
+| … behind 500 routes that share its `/v1` prefix | 7.3 µs | 94 |
+| Unary GET with five query parameters, stub connection that encodes and decodes, generated types | 7.7 µs | 110 |
+| … the same binding built from descriptors | 8.3 µs | 135 |
+| Unary POST with a JSON body, stub connection, generated types | 9.6 µs | 136 |
+| … built from descriptors | 10.5 µs | 166 |
+| Unary gRPC-Web call, stub connection | 1.3 µs | 36 |
+| … gRPC-Web text | 1.5 µs | 38 |
+| Route miss among 500 routes | 0.45 µs | 7 |
+| SSE event from an in-process stream, ProtoJSON included | 0.61 µs | 3 |
 | WebSocket echo round trip over loopback, 64 bytes | 17 µs | 5 |
+| `trans.Limit`, request admitted | 47 ns | 0 |
+| `trans.LimitKeyed` by client IP, request admitted | 60 ns | 0 |
+| `trans.Bulkhead`, request admitted | 18 ns | 0 |
+| `trans.Timeout` | 0.41 µs | 12 |
+| `trans.CORS`, request from a wildcard origin | 62 ns | 0 |
+| `trans.CORS`, preflight | 0.14 µs | 0 |
+| `trans.ClientRetry`, first attempt succeeds | 8 ns | 0 |
+| `trans.ClientBreaker`, closed | 24 ns | 0 |
+| `trans.ClientTimeout` | 0.22 µs | 6 |
+| `mw.LimitKeyed` by peer IP, call admitted | 0.10 µs | 1 |
+
+The middleware rows measure the middleware alone, with a handler or transport that does nothing. `trans.CORS` computes its header values once and shares them between responses. `trans.Timeout` and `trans.ClientTimeout` pay for the timer context and the copied request. `mw.LimitKeyed` allocates the peer's address string.
 
 Routes are indexed by their literal path prefix, so a request only tries the routes that share its prefix, and each binding resolves its body, path and resume fields once at registration.
 
@@ -721,9 +843,9 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker` |
 | rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier` |
-| rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service` and the binding constructors |
+| rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
 
 Run `go doc -all .` from each module to view its API. Run `make examples` to execute the examples.

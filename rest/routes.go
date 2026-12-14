@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,6 +47,9 @@ type routeTable struct {
 	// verbs lists the custom verbs of the routes. A route without a verb
 	// does not match a path that ends with one of them.
 	verbs []string
+	// services holds the connection of each registered service, by name,
+	// for gRPC-Web requests.
+	services map[string]serviceConn
 }
 
 // routeNode holds the routes whose literal prefix ends at this node. A
@@ -56,8 +60,20 @@ type routeNode struct {
 	children map[string]*routeNode
 }
 
-func (t *routeTable) with(next []Binding) *routeTable {
-	table := &routeTable{routes: append(slices.Clip(t.routes), next...)}
+// with returns a table with the routes of t and next, and the services of
+// t and added.
+func (t *routeTable) with(next []Binding, added map[string]serviceConn) *routeTable {
+	services := maps.Clone(t.services)
+	if services == nil {
+		services = make(map[string]serviceConn, len(added))
+	}
+	maps.Copy(services, added)
+	return buildTable(append(slices.Clip(t.routes), next...), services)
+}
+
+// buildTable indexes routes and ranks the routes that overlap.
+func buildTable(routes []Binding, services map[string]serviceConn) *routeTable {
+	table := &routeTable{routes: routes, services: services}
 	table.rank = make([]int, len(table.routes))
 	for i, a := range table.routes {
 		if verb := a.pattern.Verb(); verb != "" && !slices.Contains(table.verbs, verb) {
@@ -111,6 +127,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.WriteError(w, r, newHTTPStatusError(http.StatusForbidden))
 			return
 		}
+	}
+	if g.opts.GRPCWeb && isGRPCWeb(r) {
+		g.serveGRPCWeb(w, r)
+		return
 	}
 	table := g.table.Load()
 	path, ok := route.SplitPath(r.URL.EscapedPath())

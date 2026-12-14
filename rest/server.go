@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -86,6 +87,26 @@ type ServerOptions struct {
 	// IdleTimeout bounds how long a keep-alive HTTP connection waits for
 	// its next request. Zero means 2 minutes.
 	IdleTimeout time.Duration
+	// MaxHeaderBytes limits the size of HTTP/1 request headers, and the
+	// header list that HTTP/2 advertises. Zero means
+	// http.DefaultMaxHeaderBytes, 1 MiB.
+	MaxHeaderBytes int
+
+	// TLSConfig makes the HTTP listener serve TLS. It needs Certificates,
+	// GetCertificate or GetConfigForClient; GetCertificate replaces
+	// certificates without a restart. The server adds "h2" and "http/1.1"
+	// to NextProtos as Protocols allows, so HTTP/2 is negotiated with ALPN.
+	// Nil serves plain HTTP.
+	TLSConfig *tls.Config
+	// Protocols selects the HTTP versions served. Nil serves HTTP/1 and,
+	// with TLSConfig, HTTP/2. Add UnencryptedHTTP2 to accept HTTP/2 without
+	// TLS (h2c with prior knowledge), as a gRPC-Web or HTTP/2 load balancer
+	// in front of the server may use.
+	Protocols *http.Protocols
+	// HTTP2 tunes HTTP/2 connections, such as MaxConcurrentStreams,
+	// MaxReceiveBufferPerStream or PingTimeout. Nil uses the net/http
+	// defaults.
+	HTTP2 *http.HTTP2Config
 }
 
 // Server serves gRPC services natively and as HTTP/JSON through a
@@ -157,7 +178,11 @@ func NewServer(opts ServerOptions) *Server {
 	if idle <= 0 {
 		idle = 2 * time.Minute
 	}
-	s.http = &http.Server{Handler: handler, ReadHeaderTimeout: timeout, IdleTimeout: idle}
+	s.http = &http.Server{
+		Handler: handler, ReadHeaderTimeout: timeout, IdleTimeout: idle,
+		MaxHeaderBytes: opts.MaxHeaderBytes, TLSConfig: opts.TLSConfig,
+		Protocols: opts.Protocols, HTTP2: opts.HTTP2,
+	}
 	return s
 }
 
@@ -191,8 +216,12 @@ func (s *Server) serveReady(w http.ResponseWriter, _ *http.Request) {
 }
 
 // Start listens on both addresses and serves in the background. If the
-// HTTP listener fails, the gRPC one is closed again.
+// HTTP listener fails, the gRPC one is closed again. It fails without
+// listening when ServerOptions.TLSConfig has no way to find a certificate.
 func (s *Server) Start(ctx context.Context) error {
+	if c := s.http.TLSConfig; c != nil && len(c.Certificates) == 0 && c.GetCertificate == nil && c.GetConfigForClient == nil {
+		return errors.New("rest: TLSConfig requires Certificates, GetCertificate or GetConfigForClient")
+	}
 	if err := s.endpoint.Start(ctx); err != nil {
 		return err
 	}
@@ -207,7 +236,12 @@ func (s *Server) Start(ctx context.Context) error {
 	s.mu.Unlock()
 	go func() {
 		defer close(s.httpDone)
-		if err := s.http.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		serve := s.http.Serve
+		if s.http.TLSConfig != nil {
+			// ServeTLS clones TLSConfig and adds the ALPN protocols.
+			serve = func(ln net.Listener) error { return s.http.ServeTLS(ln, "", "") }
+		}
+		if err := serve(ln); !errors.Is(err, http.ErrServerClosed) {
 			s.httpErr = err
 		}
 	}()

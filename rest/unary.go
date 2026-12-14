@@ -89,14 +89,15 @@ type httpRoute struct {
 	rule           bindRule
 	responseFields []protoreflect.FieldDescriptor // nil for the whole response
 	rawResponse    bool                           // the response body is a google.api.HttpBody
+	types          typeResolver                   // resolves Any; nil for the global types
 }
 
 // newHTTPBinding parses pattern and the options against the request and
 // response messages and returns a binding that calls handle.
-func newHTTPBinding(pattern string, opts []HTTPOption, request, response protoreflect.MessageDescriptor,
+func newHTTPBinding(pattern string, opts []HTTPOption, request, response protoreflect.MessageDescriptor, types typeResolver,
 	handle func(*httpRoute, *Gateway, http.ResponseWriter, *http.Request, map[string]string)) Binding {
 	o := applyOptions(opts)
-	rt := new(httpRoute)
+	rt := &httpRoute{types: types}
 	b := newPatternBinding(pattern, "", noAdapter, func(g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
 		handle(rt, g, w, r, params)
 	})
@@ -108,6 +109,7 @@ func newHTTPBinding(pattern string, opts []HTTPOption, request, response protore
 		b.err = errors.New("a client stream requires Body")
 	default:
 		rt.rule, b.err = compileRule(request, o.body, "", b.pattern.Fields())
+		rt.rule.types = types
 	}
 	if b.err == nil && o.responseBody != "" && o.responseBody != "*" {
 		if rt.responseFields = fieldpath.Lookup(response, o.responseBody); len(rt.responseFields) == 0 {
@@ -142,7 +144,7 @@ func (rt *httpRoute) encode(msg proto.Message) (contentType string, data []byte,
 		contentType, data = getHTTPBody(msg.ProtoReflect(), rt.responseFields)
 		return contentType, data, nil
 	}
-	data, err = marshalResponse(msg, rt.responseFields)
+	data, err = marshalResponse(msg, rt.responseFields, rt.types)
 	return "application/json", data, err
 }
 
@@ -169,7 +171,21 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 	call func(context.Context, Request, ...grpc.CallOption) (Response, error),
 	opts ...HTTPOption,
 ) Binding {
-	return newHTTPBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(),
+	return unaryBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(), nil,
+		func() proto.Message { return Request(new(In)) },
+		func(ctx context.Context, req proto.Message, opts []grpc.CallOption) (proto.Message, error) {
+			return call(ctx, req.(Request), opts...)
+		})
+}
+
+// unaryCall makes one unary RPC with req and returns its response.
+type unaryCall func(ctx context.Context, req proto.Message, opts []grpc.CallOption) (proto.Message, error)
+
+// unaryBinding is [Unary] for any message type: newRequest returns an empty
+// request, and call makes the RPC. Dynamic bindings use it as well.
+func unaryBinding(pattern string, opts []HTTPOption, request, response protoreflect.MessageDescriptor, types typeResolver,
+	newRequest func() proto.Message, call unaryCall) Binding {
+	return newHTTPBinding(pattern, opts, request, response, types,
 		func(rt *httpRoute, g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
 			if err := rt.readBodyFirst(g, w, r); err != nil {
 				g.WriteError(w, r, err)
@@ -181,7 +197,7 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 				return
 			}
 			defer cancel()
-			req := Request(new(In))
+			req := newRequest()
 			stop := interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
@@ -190,7 +206,7 @@ func Unary[In, Out any, Request Message[In], Response Message[Out]](
 				return
 			}
 			var header, trailer metadata.MD
-			resp, err := call(g.outgoing(ctx, r), req, g.headerOptions(&header, &trailer)...)
+			resp, err := call(g.outgoing(ctx, r), req, g.headerOptions(&header, &trailer))
 			if err != nil {
 				g.copyHeaders(w, header, trailer)
 				g.WriteError(w, r, rpc.Upstream(err, trailer))

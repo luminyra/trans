@@ -9,7 +9,9 @@ import (
 
 	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // Message is satisfied by a pointer to a generated Protobuf message type,
@@ -29,11 +31,27 @@ func SSE[In, Out any, Request Message[In], Response Message[Out]](
 	eventID func(Response) string,
 	opts ...HTTPOption,
 ) Binding {
+	var id func(proto.Message) string
+	if eventID != nil {
+		id = func(msg proto.Message) string { return eventID(msg.(Response)) }
+	}
+	return sseBinding(pattern, Request(new(In)).ProtoReflect().Descriptor(), nil,
+		func() proto.Message { return Request(new(In)) },
+		func() proto.Message { return Response(new(Out)) },
+		func(ctx context.Context, req proto.Message) (grpc.ClientStream, error) {
+			return open(ctx, req.(Request))
+		}, id, opts)
+}
+
+// sseBinding is [SSE] for any message type.
+func sseBinding(pattern string, request protoreflect.MessageDescriptor, types typeResolver,
+	newRequest, newResponse func() proto.Message, open openServerStream, eventID func(proto.Message) string, opts []HTTPOption) Binding {
 	var rule bindRule
 	o := applyOptions(opts)
+	marshal := marshalOptions(types)
 	b := newPatternBinding(pattern, http.MethodGet, sseAdapter, func(g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
 		g.opts.SSE.Serve(w, r, func(ctx context.Context, emit Emitter) error {
-			req := Request(new(In))
+			req := newRequest()
 			if err := bindRequest(req, r, params, rule); err != nil {
 				return err
 			}
@@ -41,21 +59,22 @@ func SSE[In, Out any, Request Message[In], Response Message[Out]](
 			if err != nil {
 				return rpc.Upstream(err, nil)
 			}
+			msg := newResponse()
 			for {
-				msg, err := stream.Recv()
+				err := stream.RecvMsg(msg)
 				if errors.Is(err, io.EOF) {
 					return nil
 				}
 				if err != nil {
 					return rpc.Upstream(err, stream.Trailer())
 				}
-				data, err := responseOptions.Marshal(Response(msg))
+				data, err := marshal.Marshal(msg)
 				if err != nil {
 					return err
 				}
 				var id string
 				if eventID != nil {
-					id = eventID(Response(msg))
+					id = eventID(msg)
 				}
 				if err := emit(id, data); err != nil {
 					return err
@@ -68,7 +87,7 @@ func SSE[In, Out any, Request Message[In], Response Message[Out]](
 	case o.body != "" || o.responseBody != "" || o.requireBody:
 		b.err = errors.New("SSE bindings take only the Resume option")
 	default:
-		rule, b.err = compileRule(Request(new(In)).ProtoReflect().Descriptor(), "", o.resume, b.pattern.Fields())
+		rule, b.err = compileRule(request, "", o.resume, b.pattern.Fields())
 	}
 	return b
 }
@@ -88,6 +107,14 @@ func WebSocket[In, Out any, Request Message[In], Response Message[Out]](
 	pattern string,
 	open func(context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[In, Out], error),
 ) Binding {
+	return webSocketBinding(pattern, nil,
+		func() proto.Message { return Request(new(In)) },
+		func() proto.Message { return Response(new(Out)) },
+		func(ctx context.Context) (grpc.ClientStream, error) { return open(ctx) })
+}
+
+// webSocketBinding is [WebSocket] for any message type.
+func webSocketBinding(pattern string, types typeResolver, newRequest, newResponse func() proto.Message, open openStream) Binding {
 	b := newPatternBinding(pattern, http.MethodGet, webSocketAdapter, func(g *Gateway, w http.ResponseWriter, r *http.Request, _ map[string]string) {
 		binary := offersSubprotocol(r, ProtobufSubprotocol)
 		if binary {
@@ -98,10 +125,12 @@ func WebSocket[In, Out any, Request Message[In], Response Message[Out]](
 			if err != nil {
 				return nil, err
 			}
+			s := messageStream{ClientStream: stream, newRequest: newRequest, newResponse: newResponse}
 			if binary {
-				return protoStream[In, Out, Request, Response]{stream}, nil
+				return protoStream{s}, nil
 			}
-			return jsonStream[In, Out, Request, Response]{stream}, nil
+			s.marshal, s.unmarshal = marshalOptions(types), unmarshalOptions(types)
+			return jsonStream{s}, nil
 		}, g.WriteError)
 	})
 	if b.err == nil && len(b.pattern.Fields()) > 0 {
@@ -124,50 +153,54 @@ func offersSubprotocol(r *http.Request, name string) bool {
 	return false
 }
 
-// protoStream exchanges binary Protobuf messages.
-type protoStream[In, Out any, Request Message[In], Response Message[Out]] struct {
-	grpc.BidiStreamingClient[In, Out]
+// messageStream is an RPC stream with its message types.
+type messageStream struct {
+	grpc.ClientStream
+	newRequest, newResponse func() proto.Message
+	marshal                 protojson.MarshalOptions
+	unmarshal               protojson.UnmarshalOptions
 }
 
+// protoStream exchanges binary Protobuf messages.
+type protoStream struct{ messageStream }
+
 // Binary makes the ws server use binary messages.
-func (protoStream[In, Out, Request, Response]) Binary() bool { return true }
+func (protoStream) Binary() bool { return true }
 
 // Send decodes one browser message and forwards it to the RPC.
-func (s protoStream[In, Out, Request, Response]) Send(data []byte) error {
-	msg := Request(new(In))
+func (s protoStream) Send(data []byte) error {
+	msg := s.newRequest()
 	if err := proto.Unmarshal(data, msg); err != nil {
 		return errInvalidMessage
 	}
-	return s.BidiStreamingClient.Send(msg)
+	return s.SendMsg(msg)
 }
 
 // Recv encodes the next RPC response as a browser message.
-func (s protoStream[In, Out, Request, Response]) Recv() ([]byte, error) {
-	msg, err := s.BidiStreamingClient.Recv()
-	if err != nil {
+func (s protoStream) Recv() ([]byte, error) {
+	msg := s.newResponse()
+	if err := s.RecvMsg(msg); err != nil {
 		return nil, err
 	}
-	return proto.Marshal(Response(msg))
+	return proto.Marshal(msg)
 }
 
-type jsonStream[In, Out any, Request Message[In], Response Message[Out]] struct {
-	grpc.BidiStreamingClient[In, Out]
-}
+type jsonStream struct{ messageStream }
 
 // Send decodes one browser message and forwards it to the RPC.
-func (s jsonStream[In, Out, Request, Response]) Send(data []byte) error {
-	msg := Request(new(In))
-	if err := requestOptions.Unmarshal(data, msg); err != nil {
+func (s jsonStream) Send(data []byte) error {
+	msg := s.newRequest()
+	if err := s.unmarshal.Unmarshal(data, msg); err != nil {
 		return errInvalidMessage
 	}
-	return s.BidiStreamingClient.Send(msg)
+	return s.SendMsg(msg)
 }
 
 // Recv encodes the next RPC response as a browser message.
-func (s jsonStream[In, Out, Request, Response]) Recv() ([]byte, error) {
-	msg, err := s.BidiStreamingClient.Recv()
-	if err != nil {
+func (s jsonStream) Recv() ([]byte, error) {
+	msg := s.newResponse()
+	if err := s.RecvMsg(msg); err != nil {
 		return nil, err
 	}
-	return responseOptions.Marshal(Response(msg))
+	return s.marshal.Marshal(msg)
 }

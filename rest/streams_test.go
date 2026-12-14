@@ -49,8 +49,20 @@ type receiveStream struct {
 	trailer metadata.MD
 }
 
-func (s receiveStream) Recv() (*wrapperspb.StringValue, error) { return s.recv() }
-func (s receiveStream) Trailer() metadata.MD                   { return s.trailer }
+// RecvMsg copies the next message, as a generated client's Recv would.
+func (s receiveStream) RecvMsg(m any) error {
+	msg, err := s.recv()
+	if err == nil {
+		proto.Reset(m.(proto.Message))
+		proto.Merge(m.(proto.Message), msg)
+	}
+	return err
+}
+func (s receiveStream) Recv() (*wrapperspb.StringValue, error) {
+	m := new(wrapperspb.StringValue)
+	return m, s.RecvMsg(m)
+}
+func (s receiveStream) Trailer() metadata.MD { return s.trailer }
 
 // publicStatus marks err as filtered by a trans Endpoint, as a real backend would.
 const publicStatusKey = "trans-public-status"
@@ -128,7 +140,8 @@ type duplexStream struct {
 	closeSend func() error
 }
 
-func (s duplexStream) Send(msg *wrapperspb.StringValue) error { return s.send(msg) }
+func (s duplexStream) SendMsg(msg any) error                  { return s.send(msg.(*wrapperspb.StringValue)) }
+func (s duplexStream) Send(msg *wrapperspb.StringValue) error { return s.SendMsg(msg) }
 func (s duplexStream) CloseSend() error                       { return s.closeSend() }
 
 func TestWebSocket(t *testing.T) {

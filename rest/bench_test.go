@@ -1,7 +1,9 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -19,8 +21,13 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -123,7 +130,7 @@ func BenchmarkResponseBodyField(b *testing.B) {
 	fields := fieldpath.Lookup(benchFile.ProtoReflect().Descriptor(), "options.java_package")
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = marshalResponse(benchFile, fields)
+		_, _ = marshalResponse(benchFile, fields, nil)
 	}
 }
 
@@ -257,6 +264,158 @@ func BenchmarkHealthCheck(b *testing.B) {
 					gw.ServeHTTP(w, r)
 				}
 			})
+		})
+	}
+}
+
+// wireConn answers every unary call with response, encoding the request
+// and decoding the response as a network connection would, so that typed
+// and dynamic messages pay their own codec costs.
+type wireConn struct {
+	grpc.ClientConnInterface
+	response []byte
+}
+
+func (c wireConn) Invoke(_ context.Context, _ string, args, reply any, _ ...grpc.CallOption) error {
+	if _, err := proto.Marshal(args.(proto.Message)); err != nil {
+		return err
+	}
+	return proto.Unmarshal(c.response, reply.(proto.Message))
+}
+
+// filesService declares bench.Files with the same routes as benchGateway,
+// for a dynamic gateway built from descriptors.
+const filesService = `
+name: "bench/files.proto"
+package: "bench"
+dependency: ["google/api/annotations.proto", "google/protobuf/descriptor.proto"]
+syntax: "proto3"
+service {
+  name: "Files"
+  method {
+    name: "Get" input_type: ".google.protobuf.FileDescriptorProto" output_type: ".google.protobuf.FileDescriptorProto"
+    options { [google.api.http] { get: "/v1/files/{name}" additional_bindings { post: "/v1/files/{name}" body: "*" } } }
+  }
+}
+`
+
+// typedAndDynamic returns gateways that serve the same routes through the
+// same stub connection, from generated types and from descriptors.
+func typedAndDynamic(b *testing.B) (typed, dynamic *Gateway) {
+	response, _ := proto.Marshal(benchFile)
+	conn := wireConn{response: response}
+	call := func(ctx context.Context, in *descriptorpb.FileDescriptorProto, opts ...grpc.CallOption) (*descriptorpb.FileDescriptorProto, error) {
+		out := new(descriptorpb.FileDescriptorProto)
+		return out, conn.Invoke(ctx, "/bench.Files/Get", in, out, append([]grpc.CallOption{grpc.StaticMethod()}, opts...)...)
+	}
+	typed = New(nil, Options{Conn: conn})
+	err := typed.Register(Service{Name: "bench.Files", Bindings: []Binding{
+		Unary("GET /v1/files/{name}", call),
+		Unary("POST /v1/files/{name}", call, Body("*")),
+	}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	fdp := new(descriptorpb.FileDescriptorProto)
+	if err := prototext.Unmarshal([]byte(filesService), fdp); err != nil {
+		b.Fatal(err)
+	}
+	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
+	if err != nil {
+		b.Fatal(err)
+	}
+	s, err := DynamicService(fd.Services().Get(0), conn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	dynamic = New(nil, Options{Conn: conn})
+	if err := dynamic.Replace(s); err != nil {
+		b.Fatal(err)
+	}
+	return typed, dynamic
+}
+
+// BenchmarkDynamic compares a binding built from descriptors with the
+// typed binding of the same RPC, both over a stub connection that encodes
+// the request and decodes the response.
+func BenchmarkDynamic(b *testing.B) {
+	typed, dynamic := typedAndDynamic(b)
+	body, _ := protojson.Marshal(benchFile)
+	for _, gw := range []struct {
+		name string
+		g    *Gateway
+	}{{"typed", typed}, {"dynamic", dynamic}} {
+		b.Run("GET/"+gw.name, func(b *testing.B) {
+			serveLoop(b, gw.g, httptest.NewRequest("GET", "/v1/files/orders.proto?package=orders.v1&dependency=a&dependency=b&options.javaPackage=com.x&unknown=1", nil))
+		})
+		b.Run("POST/"+gw.name, func(b *testing.B) {
+			w := &discardWriter{h: http.Header{}}
+			b.ReportAllocs()
+			for b.Loop() {
+				clear(w.h)
+				r := httptest.NewRequest("POST", "/v1/files/orders.proto", strings.NewReader(string(body)))
+				r.Header.Set("Content-Type", "application/json")
+				gw.g.ServeHTTP(w, r)
+			}
+		})
+	}
+}
+
+// webConn answers every stream with one message, without a network.
+type webConn struct {
+	grpc.ClientConnInterface
+	response []byte
+}
+
+func (c webConn) NewStream(context.Context, *grpc.StreamDesc, string, ...grpc.CallOption) (grpc.ClientStream, error) {
+	return &webStream{response: c.response}, nil
+}
+
+type webStream struct {
+	grpc.ClientStream
+	response []byte
+	sent     bool
+}
+
+func (*webStream) SendMsg(any) error            { return nil }
+func (*webStream) CloseSend() error             { return nil }
+func (*webStream) Header() (metadata.MD, error) { return nil, nil }
+func (*webStream) Trailer() metadata.MD         { return nil }
+func (s *webStream) RecvMsg(m any) error {
+	if s.sent {
+		return io.EOF
+	}
+	s.sent = true
+	*m.(*[]byte) = append((*m.(*[]byte))[:0], s.response...)
+	return nil
+}
+
+// BenchmarkGRPCWeb measures the gateway's part of a unary gRPC-Web call:
+// framing the request and the response, without a network.
+func BenchmarkGRPCWeb(b *testing.B) {
+	response, _ := proto.Marshal(benchFile)
+	g := New(nil, Options{Conn: webConn{response: response}, GRPCWeb: true})
+	if err := g.Register(Service{Name: "bench.Files"}); err != nil {
+		b.Fatal(err)
+	}
+	request := frame(0, response)
+	for _, contentType := range []string{"application/grpc-web+proto", "application/grpc-web-text"} {
+		body := request
+		if contentType == grpcWebTextType {
+			body = []byte(base64.StdEncoding.EncodeToString(request))
+		}
+		b.Run(contentType[len("application/"):], func(b *testing.B) {
+			w := &streamWriter{discardWriter{h: http.Header{}}}
+			r := httptest.NewRequest("POST", "/bench.Files/Get", nil)
+			r.Header.Set("Content-Type", contentType)
+			reader := bytes.NewReader(body)
+			b.ReportAllocs()
+			for b.Loop() {
+				clear(w.h)
+				reader.Reset(body)
+				r.Body = io.NopCloser(reader)
+				g.ServeHTTP(w, r)
+			}
 		})
 	}
 }

@@ -135,11 +135,11 @@ func TestDirectEncodingMatchesProtoJSON(t *testing.T) {
 // marshalPath resolves path as registration does and encodes msg with it.
 func marshalPath(msg proto.Message, path string) ([]byte, error) {
 	if path == "" || path == "*" {
-		return marshalResponse(msg, nil)
+		return marshalResponse(msg, nil, nil)
 	}
 	fields := fieldpath.Lookup(msg.ProtoReflect().Descriptor(), path)
 	if len(fields) == 0 {
 		return nil, errors.New("unknown HTTP response body field")
 	}
-	return marshalResponse(msg, fields)
+	return marshalResponse(msg, fields, nil)
 }

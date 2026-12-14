@@ -121,6 +121,18 @@ type Options struct {
 	// github.com/luminyra/obs/telemetry, pass telemetry.SetHTTPRoute.
 	Route func(r *http.Request, template string)
 
+	// GRPCWeb serves gRPC-Web, application/grpc-web and
+	// application/grpc-web-text, at /package.Service/Method for the
+	// registered services that the gateway reaches through a connection:
+	// those from [DynamicService], and every service when Conn is set. The
+	// gateway forwards each message as its wire bytes, without decoding it,
+	// and writes the status in a trailer frame at the end of the body, so
+	// unary and server-streaming calls work over HTTP/1.1 and HTTP/2.
+	// ForwardHeaders, ResponseHeaders, MaxRequestBytes, UnaryTimeout,
+	// CrossOrigin and Shutdown apply as they do to HTTP bindings.
+	// Services that run in-process answer Unimplemented.
+	GRPCWeb bool
+
 	// ErrorBody returns the JSON body for an error that ends a browser request
 	// before its response starts: routing, request binding, unary RPC
 	// errors, SSE errors before the first event and rejected WebSocket
@@ -151,6 +163,23 @@ type Service struct {
 	Install func(grpc.ServiceRegistrar)
 	// Bindings are the browser routes installed with the native service.
 	Bindings []Binding
+
+	conn    grpc.ClientConnInterface // set by DynamicService
+	methods map[string]bool          // the methods of a DynamicService: true for unary
+}
+
+// serviceConn is how gRPC-Web requests reach a registered service.
+type serviceConn struct {
+	conn    grpc.ClientConnInterface // nil when the service runs in-process
+	methods map[string]bool          // the known methods, true for unary; nil when unknown
+}
+
+// serviceConn returns how gRPC-Web requests reach s.
+func (g *Gateway) serviceConn(s Service) serviceConn {
+	if s.conn != nil {
+		return serviceConn{conn: s.conn, methods: s.methods}
+	}
+	return serviceConn{conn: g.conn}
 }
 
 // Gateway registers gRPC services and serves their browser routes.
@@ -166,8 +195,8 @@ type Gateway struct {
 	forward     []forwardKey                // forwarded headers, defaults first
 	respond     []forwardKey                // response headers copied from metadata
 
-	mu       sync.Mutex // serializes Register
-	services map[string]struct{}
+	mu       sync.Mutex      // serializes Register, Replace, ReplaceAll and Remove
+	services map[string]bool // true for the services that Replace manages
 	table    atomic.Pointer[routeTable]
 
 	requestMu sync.Mutex
@@ -186,7 +215,7 @@ type Gateway struct {
 // implementations in-process, or only fronts the remote server at
 // Options.Conn, in which case services need no Install function.
 func New(server *grpc.Server, opts Options) *Gateway {
-	g := &Gateway{server: server, conn: opts.Conn, opts: opts, services: make(map[string]struct{})}
+	g := &Gateway{server: server, conn: opts.Conn, opts: opts, services: make(map[string]bool)}
 	g.closing, g.endStreams = context.WithCancel(context.Background())
 	if !opts.AllowCrossOrigin {
 		g.crossOrigin = cmp.Or(opts.CrossOrigin, new(http.CrossOriginProtection))
@@ -269,42 +298,14 @@ func (g *Gateway) Register(s Service) error {
 	if installed {
 		return fmt.Errorf("rest: service %s already registered", s.Name)
 	}
-	for _, b := range s.Bindings {
-		switch b.adapter {
-		case sseAdapter:
-			if g.opts.SSE == nil {
-				return fmt.Errorf("rest: %s requires an SSE server", s.Name)
-			}
-		case webSocketAdapter:
-			if g.opts.WebSocket == nil {
-				return fmt.Errorf("rest: %s requires a WebSocket server", s.Name)
-			}
-		}
-	}
-
 	// Build new route entries separately so a later conflict discards the whole batch.
 	current := g.table.Load()
 	if current == nil {
 		current = new(routeTable)
 	}
-	next := make([]Binding, 0, len(s.Bindings))
-	for _, b := range s.Bindings {
-		if b.err != nil {
-			return fmt.Errorf("rest: %s for %s: %w", strings.TrimSpace(b.method+" "+b.path), s.Name, b.err)
-		}
-		if b.method == "" || b.handle == nil {
-			return fmt.Errorf("rest: invalid binding for %s", s.Name)
-		}
-		for _, group := range [][]Binding{current.routes, next} {
-			for _, other := range group {
-				if b.method == other.method && b.pattern.Conflicts(other.pattern) {
-					return fmt.Errorf("rest: %s %s for %s conflicts with %s for %s",
-						b.method, b.path, s.Name, other.path, other.service)
-				}
-			}
-		}
-		b.service = s.Name
-		next = append(next, b)
+	next, err := g.addBindings(s, current.routes, nil)
+	if err != nil {
+		return err
 	}
 	// Install first: if it panics, no route points at a missing service.
 	switch {
@@ -313,9 +314,45 @@ func (g *Gateway) Register(s Service) error {
 	case g.server != nil:
 		s.Install(g.server)
 	}
-	g.table.Store(current.with(next))
-	g.services[s.Name] = struct{}{}
+	g.table.Store(current.with(next, map[string]serviceConn{s.Name: g.serviceConn(s)}))
+	g.services[s.Name] = false
 	return nil
+}
+
+// addBindings checks the bindings of s against the installed routes in
+// keep and the new routes in next, and returns next with them appended.
+func (g *Gateway) addBindings(s Service, keep, next []Binding) ([]Binding, error) {
+	for _, b := range s.Bindings {
+		switch b.adapter {
+		case sseAdapter:
+			if g.opts.SSE == nil {
+				return nil, fmt.Errorf("rest: %s requires an SSE server", s.Name)
+			}
+		case webSocketAdapter:
+			if g.opts.WebSocket == nil {
+				return nil, fmt.Errorf("rest: %s requires a WebSocket server", s.Name)
+			}
+		}
+	}
+	for _, b := range s.Bindings {
+		if b.err != nil {
+			return nil, fmt.Errorf("rest: %s for %s: %w", strings.TrimSpace(b.method+" "+b.path), s.Name, b.err)
+		}
+		if b.method == "" || b.handle == nil {
+			return nil, fmt.Errorf("rest: invalid binding for %s", s.Name)
+		}
+		for _, group := range [][]Binding{keep, next} {
+			for _, other := range group {
+				if b.method == other.method && b.pattern.Conflicts(other.pattern) {
+					return nil, fmt.Errorf("rest: %s %s for %s conflicts with %s for %s",
+						b.method, b.path, s.Name, other.path, other.service)
+				}
+			}
+		}
+		b.service = s.Name
+		next = append(next, b)
+	}
+	return next, nil
 }
 
 // forwardKey pairs a header's canonical form, the key of http.Header, with
@@ -416,7 +453,8 @@ func checkResponseHeader(name string) error {
 // headerOptions returns the call options that collect response metadata
 // for ResponseHeaders, or none when no header is listed.
 func (g *Gateway) headerOptions(header, trailer *metadata.MD) []grpc.CallOption {
-	opts := []grpc.CallOption{grpc.Trailer(trailer)}
+	// Room for one more option, which dynamic bindings append.
+	opts := append(make([]grpc.CallOption, 0, 3), grpc.Trailer(trailer))
 	if len(g.respond) > 0 {
 		opts = append(opts, grpc.Header(header))
 	}

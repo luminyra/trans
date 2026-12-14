@@ -31,6 +31,7 @@ type bindRule struct {
 	resumeKey    string
 	resumeFields []protoreflect.FieldDescriptor
 	params       map[string]resolvedField // by path capture name
+	types        typeResolver             // resolves Any in the body; nil for the global types
 }
 
 type resolvedField struct {
@@ -255,15 +256,15 @@ func decodeBody(msg proto.Message, r *http.Request, rule bindRule) error {
 		setHTTPBody(msg.ProtoReflect(), rule.bodyFields, r.Header.Get("Content-Type"), raw)
 		return nil
 	}
-	return decodeJSON(msg, raw, rule.bodyFields)
+	return decodeJSON(msg, raw, rule.bodyFields, rule.types)
 }
 
 // decodeJSON fills the request, or the body field, from one JSON value.
-func decodeJSON(msg proto.Message, raw []byte, fields []protoreflect.FieldDescriptor) error {
+func decodeJSON(msg proto.Message, raw []byte, fields []protoreflect.FieldDescriptor, types typeResolver) error {
 	if raw = bytes.TrimSpace(raw); len(raw) == 0 {
 		return nil
 	}
-	if err := unmarshalBody(msg, raw, fields); err != nil {
+	if err := unmarshalBody(msg, raw, fields, types); err != nil {
 		if status.Code(err) == codes.InvalidArgument {
 			return bodyError(raw)
 		}
@@ -274,12 +275,15 @@ func decodeJSON(msg proto.Message, raw []byte, fields []protoreflect.FieldDescri
 
 // readBody reads the whole body once. A declared length presizes the buffer,
 // capped so that a false Content-Length cannot reserve much memory.
-func readBody(r *http.Request) ([]byte, error) {
+func readBody(r *http.Request) ([]byte, error) { return readAll(r.Body, r.ContentLength) }
+
+// readAll reads body, whose declared length is n or -1 when unknown.
+func readAll(body io.Reader, n int64) ([]byte, error) {
 	var buf bytes.Buffer
-	if n := r.ContentLength; n > 0 {
+	if n > 0 {
 		buf.Grow(int(min(n, 1<<20)) + 1) // +1 lets ReadFrom see EOF without growing.
 	}
-	_, err := buf.ReadFrom(r.Body)
+	_, err := buf.ReadFrom(body)
 	return buf.Bytes(), err
 }
 
@@ -296,8 +300,8 @@ func bodyError(raw []byte) error {
 	return status.Error(codes.InvalidArgument, "invalid ProtoJSON request body")
 }
 
-func unmarshalBody(msg proto.Message, raw []byte, fields []protoreflect.FieldDescriptor) error {
-	options := requestOptions
+func unmarshalBody(msg proto.Message, raw []byte, fields []protoreflect.FieldDescriptor, types typeResolver) error {
+	options := unmarshalOptions(types)
 	if len(fields) == 0 {
 		if err := options.Unmarshal(raw, msg); err != nil {
 			return status.Error(codes.InvalidArgument, "invalid ProtoJSON request body")

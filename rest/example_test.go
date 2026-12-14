@@ -2,6 +2,7 @@ package rest_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 )
 
@@ -290,4 +292,53 @@ func ExampleOptions_middleware() {
 	defer gw.Shutdown(context.Background())
 	fmt.Println(len(unary), len(stream))
 	// Output: 3 3
+}
+
+// A gateway builds the services of a backend from its server reflection,
+// and builds them again on reload. Here the backend is the gRPC health
+// service, which declares no HTTP routes, called over gRPC-Web.
+func ExampleDynamicServices() {
+	backend := grpc.NewServer()
+	healthpb.RegisterHealthServer(backend, health.NewServer())
+	reflection.Register(backend)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	go backend.Serve(lis)
+	defer backend.Stop()
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+
+	gw := rest.New(nil, rest.Options{GRPCWeb: true})
+	reload := func(ctx context.Context) error {
+		files, err := rest.ReflectFiles(ctx, conn, "grpc.health.v1.Health")
+		if err != nil {
+			return err
+		}
+		services, err := rest.DynamicServices(files, conn, "grpc.health.v1.Health")
+		if err != nil {
+			return err
+		}
+		return gw.ReplaceAll(services...)
+	}
+	if err := reload(context.Background()); err != nil {
+		panic(err)
+	}
+
+	// A gRPC-Web request with one empty message: a five-byte frame header.
+	r := httptest.NewRequest("POST", "/grpc.health.v1.Health/Check", bytes.NewReader(make([]byte, 5)))
+	r.Header.Set("Content-Type", "application/grpc-web+proto")
+	w := httptest.NewRecorder()
+	gw.ServeHTTP(w, r)
+	body := w.Body.Bytes()
+	response := body[:5+body[4]] // SERVING
+	fmt.Printf("response %x\n", response[5:])
+	fmt.Printf("trailer %q\n", body[len(response)+5:])
+	// Output:
+	// response 0801
+	// trailer "grpc-status: 0\r\n"
 }

@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -400,28 +401,31 @@ func TestForwardHeaders(t *testing.T) {
 }
 
 func TestConsistentJSON(t *testing.T) {
-	ws := jsonStream[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse, *healthpb.HealthCheckRequest, *healthpb.HealthCheckResponse]{&fakeHealthStream{}}
+	fake := &fakeHealthStream{}
+	ws := jsonStream{messageStream{
+		ClientStream: fake, marshal: marshalOptions(nil), unmarshal: unmarshalOptions(nil),
+		newRequest:  func() proto.Message { return new(healthpb.HealthCheckRequest) },
+		newResponse: func() proto.Message { return new(healthpb.HealthCheckResponse) },
+	}}
 	// Responses include default values, as Unary responses do.
 	if data, err := ws.Recv(); err != nil || string(data) != `{"status":"UNKNOWN"}` {
 		t.Fatalf("WebSocket response %s, %v", data, err)
 	}
 	// Requests ignore unknown fields, as Unary request bodies do.
-	if err := ws.Send([]byte(`{"service":"jobs","addedLater":1}`)); err != nil || ws.BidiStreamingClient.(*fakeHealthStream).sent != "jobs" {
+	if err := ws.Send([]byte(`{"service":"jobs","addedLater":1}`)); err != nil || fake.sent != "jobs" {
 		t.Fatalf("WebSocket request: %v", err)
 	}
 }
 
 type fakeHealthStream struct {
-	grpc.BidiStreamingClient[healthpb.HealthCheckRequest, healthpb.HealthCheckResponse]
+	grpc.ClientStream
 	sent string
 }
 
-func (*fakeHealthStream) Recv() (*healthpb.HealthCheckResponse, error) {
-	return new(healthpb.HealthCheckResponse), nil
-}
+func (*fakeHealthStream) RecvMsg(any) error { return nil }
 
-func (f *fakeHealthStream) Send(in *healthpb.HealthCheckRequest) error {
-	f.sent = in.Service
+func (f *fakeHealthStream) SendMsg(in any) error {
+	f.sent = in.(*healthpb.HealthCheckRequest).Service
 	return nil
 }
 

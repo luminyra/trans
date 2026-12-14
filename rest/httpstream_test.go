@@ -562,7 +562,7 @@ type sendFails struct {
 	grpc.ClientStreamingClient[wrapperspb.StringValue, wrapperspb.StringValue]
 }
 
-func (sendFails) Send(*wrapperspb.StringValue) error {
+func (sendFails) SendMsg(any) error {
 	return status.Error(codes.Internal, "send failed")
 }
 

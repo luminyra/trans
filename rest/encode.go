@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // Every browser binding uses the same ProtoJSON options: responses include
@@ -23,11 +24,33 @@ var (
 	requestOptions  = protojson.UnmarshalOptions{DiscardUnknown: true}
 )
 
+// typeResolver finds the message types of google.protobuf.Any values in
+// ProtoJSON. Bindings built from descriptors at run time resolve them
+// against those descriptors; nil uses protoregistry.GlobalTypes.
+type typeResolver interface {
+	protoregistry.MessageTypeResolver
+	protoregistry.ExtensionTypeResolver
+}
+
+// marshalOptions returns responseOptions with types as the resolver.
+func marshalOptions(types typeResolver) protojson.MarshalOptions {
+	o := responseOptions
+	o.Resolver = types
+	return o
+}
+
+// unmarshalOptions returns requestOptions with types as the resolver.
+func unmarshalOptions(types typeResolver) protojson.UnmarshalOptions {
+	o := requestOptions
+	o.Resolver = types
+	return o
+}
+
 // marshalResponse encodes msg, or the response_body field that fields, as
 // resolved at registration, selects.
-func marshalResponse(msg proto.Message, fields []protoreflect.FieldDescriptor) ([]byte, error) {
+func marshalResponse(msg proto.Message, fields []protoreflect.FieldDescriptor, types typeResolver) ([]byte, error) {
 	if len(fields) == 0 {
-		return responseOptions.Marshal(msg)
+		return marshalOptions(types).Marshal(msg)
 	}
 	parent := msg.ProtoReflect()
 	for _, field := range fields[:len(fields)-1] {
@@ -40,13 +63,13 @@ func marshalResponse(msg proto.Message, fields []protoreflect.FieldDescriptor) (
 	if field.HasPresence() && !parent.Has(field) {
 		return []byte("null"), nil
 	}
-	return appendField(nil, field, parent.Get(field))
+	return appendField(nil, field, parent.Get(field), types)
 }
 
 // appendField encodes one field value as ProtoJSON. Messages use protojson;
 // scalars, lists and maps are encoded directly so a projection costs only
 // the selected value.
-func appendField(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Value) ([]byte, error) {
+func appendField(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Value, types typeResolver) ([]byte, error) {
 	var err error
 	switch {
 	case field.IsList():
@@ -56,7 +79,7 @@ func appendField(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Va
 			if i > 0 {
 				b = append(b, ',')
 			}
-			if b, err = appendSingular(b, field, list.Get(i)); err != nil {
+			if b, err = appendSingular(b, field, list.Get(i), types); err != nil {
 				return nil, err
 			}
 		}
@@ -78,13 +101,13 @@ func appendField(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Va
 				return nil, err
 			}
 			b = append(b, ':')
-			if b, err = appendSingular(b, field.MapValue(), m.Get(k)); err != nil {
+			if b, err = appendSingular(b, field.MapValue(), m.Get(k), types); err != nil {
 				return nil, err
 			}
 		}
 		return append(b, '}'), nil
 	default:
-		return appendSingular(b, field, v)
+		return appendSingular(b, field, v, types)
 	}
 }
 
@@ -109,10 +132,10 @@ func compareMapKeys(a, b protoreflect.MapKey) int {
 	}
 }
 
-func appendSingular(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Value) ([]byte, error) {
+func appendSingular(b []byte, field protoreflect.FieldDescriptor, v protoreflect.Value, types typeResolver) ([]byte, error) {
 	switch field.Kind() {
 	case protoreflect.MessageKind, protoreflect.GroupKind:
-		return responseOptions.MarshalAppend(b, v.Message().Interface())
+		return marshalOptions(types).MarshalAppend(b, v.Message().Interface())
 	case protoreflect.StringKind:
 		return appendString(b, v.String())
 	case protoreflect.BoolKind:

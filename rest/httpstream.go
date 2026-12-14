@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // ServerStream binds a generated server-streaming RPC to a streaming HTTP
@@ -39,7 +40,22 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 	open func(context.Context, Request, ...grpc.CallOption) (grpc.ServerStreamingClient[Out], error),
 	opts ...HTTPOption,
 ) Binding {
-	return newHTTPBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(),
+	return serverStreamBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(), nil,
+		func() proto.Message { return Request(new(In)) },
+		func() proto.Message { return Response(new(Out)) },
+		func(ctx context.Context, req proto.Message) (grpc.ClientStream, error) {
+			return open(ctx, req.(Request))
+		})
+}
+
+// openServerStream starts a server-streaming RPC with req.
+type openServerStream func(ctx context.Context, req proto.Message) (grpc.ClientStream, error)
+
+// serverStreamBinding is [ServerStream] for any message type. It receives
+// every response into one message from newResponse.
+func serverStreamBinding(pattern string, opts []HTTPOption, request, response protoreflect.MessageDescriptor, types typeResolver,
+	newRequest, newResponse func() proto.Message, open openServerStream) Binding {
+	return newHTTPBinding(pattern, opts, request, response, types,
 		func(rt *httpRoute, g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
 			if err := rt.readBodyFirst(g, w, r); err != nil {
 				g.WriteError(w, r, err)
@@ -53,7 +69,7 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 			defer cancel()
 			ctx, stopped := g.untilShutdown(ctx)
 			defer stopped()
-			req := Request(new(In))
+			req := newRequest()
 			stop := interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
@@ -67,7 +83,8 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 				return
 			}
 			// Wait for the first response, so that an early error keeps its HTTP status.
-			msg, err := stream.Recv()
+			msg := newResponse()
+			err = stream.RecvMsg(msg)
 			if len(g.respond) > 0 {
 				// The first response or the end of the stream has arrived,
 				// so the header is ready.
@@ -85,7 +102,7 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 			if rt.rawResponse {
 				var contentType string
 				if err == nil {
-					contentType, _ = getHTTPBody(Response(msg).ProtoReflect(), rt.responseFields)
+					contentType, _ = getHTTPBody(msg.ProtoReflect(), rt.responseFields)
 				}
 				startRaw(w, contentType)
 			} else {
@@ -97,7 +114,7 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 				w.WriteHeader(http.StatusOK)
 			}
 			for err == nil {
-				_, data, encodeErr := rt.encode(Response(msg))
+				_, data, encodeErr := rt.encode(msg)
 				if encodeErr != nil {
 					err = status.Error(codes.Internal, "could not encode response")
 					break
@@ -110,7 +127,7 @@ func ServerStream[In, Out any, Request Message[In], Response Message[Out]](
 				if err != nil {
 					return // The client went away.
 				}
-				msg, err = stream.Recv()
+				err = stream.RecvMsg(msg)
 			}
 			switch {
 			case errors.Is(err, io.EOF), r.Context().Err() != nil: // Complete, or the client went away.
@@ -200,8 +217,20 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 	open func(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[In, Out], error),
 	opts ...HTTPOption,
 ) Binding {
+	return clientStreamBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(), nil,
+		func() proto.Message { return Request(new(In)) },
+		func() proto.Message { return Response(new(Out)) },
+		func(ctx context.Context) (grpc.ClientStream, error) { return open(ctx) })
+}
+
+// openStream starts a client-streaming or bidirectional RPC.
+type openStream func(ctx context.Context) (grpc.ClientStream, error)
+
+// clientStreamBinding is [ClientStream] for any message type.
+func clientStreamBinding(pattern string, opts []HTTPOption, request, response protoreflect.MessageDescriptor, types typeResolver,
+	newRequest, newResponse func() proto.Message, open openStream) Binding {
 	opts = append(opts[:len(opts):len(opts)], HTTPOption{func(o *httpOptions) { o.requireBody = true }})
-	return newHTTPBinding(pattern, opts, Request(new(In)).ProtoReflect().Descriptor(), Response(new(Out)).ProtoReflect().Descriptor(),
+	return newHTTPBinding(pattern, opts, request, response, types,
 		func(rt *httpRoute, g *Gateway, w http.ResponseWriter, r *http.Request, params map[string]string) {
 			if err := checkMediaType(r, rt.rule.rawBody, true); err != nil {
 				g.WriteError(w, r, err)
@@ -217,7 +246,7 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 			// once before the call starts.
 			bare := *r
 			bare.Body = nil
-			if err := bindRequest(Request(new(In)), &bare, params, rt.rule); err != nil {
+			if err := bindRequest(newRequest(), &bare, params, rt.rule); err != nil {
 				g.WriteError(w, r, err)
 				return
 			}
@@ -230,7 +259,7 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 			// Receive while sending: when the server ends the call before the
 			// upload does, stop reading the body at once instead of waiting
 			// for the client's next message.
-			resp := Response(new(Out))
+			resp := newResponse()
 			var final error
 			received := make(chan struct{}) // final and resp are ready
 			settled := make(chan struct{})  // the body is left alone from here on
@@ -277,7 +306,7 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 				g.finishClientStream(w, r, rt, stream, resp, final)
 			}
 			for {
-				req := Request(new(In))
+				req := newRequest()
 				more, err := next(req)
 				if err == nil && more {
 					err = bindRequest(req, &bare, params, rt.rule)
@@ -293,7 +322,7 @@ func ClientStream[In, Out any, Request Message[In], Response Message[Out]](
 				if !more {
 					break
 				}
-				if err := stream.Send(req); err != nil {
+				if err := stream.SendMsg(req); err != nil {
 					if errors.Is(err, io.EOF) {
 						break // The server ended the call; RecvMsg has its status.
 					}
@@ -367,7 +396,7 @@ func (rt *httpRoute) messages(r *http.Request, limit int64) func(msg proto.Messa
 			case len(bytes.TrimSpace(raw)) == 0:
 				return false, nil
 			}
-			return true, decodeJSON(msg, raw, rt.rule.bodyFields)
+			return true, decodeJSON(msg, raw, rt.rule.bodyFields, rt.types)
 		}
 	}
 	br := bufio.NewReaderSize(r.Body, 64<<10)
@@ -375,7 +404,7 @@ func (rt *httpRoute) messages(r *http.Request, limit int64) func(msg proto.Messa
 		for {
 			line, err := readLine(br, limit)
 			if len(bytes.TrimSpace(line)) > 0 {
-				return true, decodeJSON(msg, line, rt.rule.bodyFields)
+				return true, decodeJSON(msg, line, rt.rule.bodyFields, rt.types)
 			}
 			switch {
 			case errors.Is(err, io.EOF):

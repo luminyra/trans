@@ -8,6 +8,24 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Added
+
+- HTTP server middleware over resil: `Limit(*resil.Limiter)` and `LimitKeyed(*resil.KeyedLimiter, key)` answer 429 to requests beyond the rate, globally or per caller (`RemoteIP` by default; an empty key is not limited), `Bulkhead(*resil.Bulkhead)` answers 503 beyond its concurrency, and `Timeout(d)` gives each request a deadline, interrupts a stalled body read and answers 504 when the handler returns without a response after the deadline.
+- `CORS(CORSConfig)` answers preflights and adds the CORS headers for listed origins, including `https://*.example.com` subdomain patterns and an `AllowOrigin` function, with allowed methods and headers, credentials, max age and exposed headers. Header values are computed once, so an admitted request allocates nothing. `CORSConfig.Validate` reports an invalid configuration.
+- HTTP client middleware, the counterparts of the `rpc/mw` client interceptors: `ClientMiddleware` and `ChainClient` compose `http.RoundTripper` wrappers; `ClientTimeout` bounds a round trip including its body; `ClientRetry` retries idempotent, replayable requests after transport errors and 429, 502, 503 and 504 responses, honouring `Retry-After` up to `MaxDelay`; `ClientBreaker` keeps a `resil.Breaker` per host that counts transport errors and 5xx responses.
+- `rest`: `ServerOptions.TLSConfig` serves the HTTP listener over TLS and negotiates HTTP/2 with ALPN; `GetCertificate` replaces certificates without a restart. `Start` fails before listening when the config has no certificate source.
+- `rest`: `ServerOptions.Protocols` (`*http.Protocols`) selects HTTP/1, HTTP/2 and unencrypted HTTP/2 (h2c with prior knowledge); `ServerOptions.HTTP2` (`*http.HTTP2Config`) tunes HTTP/2, such as `MaxConcurrentStreams`; `ServerOptions.MaxHeaderBytes` limits request headers. All use net/http only.
+- `rest`: `DynamicService` and `DynamicServices` build a service's bindings at run time from its descriptor (`protoreflect.ServiceDescriptor` or `*protoregistry.Files`), reading `google.api.http` (with `additional_bindings`, `body`, `response_body`, custom methods), `trans.v1.sse` and `trans.v1.ws` as protoc-gen-go-trans does. They call the backend through a `grpc.ClientConnInterface` with dynamicpb messages and support unary, server-streaming (NDJSON or raw `HttpBody`), client-streaming, SSE and WebSocket bindings with the typed bindings' error mapping, header forwarding, timeouts and size limits. ProtoJSON resolves `google.protobuf.Any` against the descriptor's files first.
+- `rest`: `ReflectFiles` fetches a server's descriptors, with their imports, over gRPC server reflection (`grpc.reflection.v1`).
+- `rest`: `Gateway.Replace`, `Gateway.ReplaceAll` and `Gateway.Remove` add, replace and remove route-only services (no `Install`) at run time. Each call checks everything first and publishes the new route table in one atomic step; `ReplaceAll` lets a route move between services in one reload.
+- `rest`: `Options.GRPCWeb` serves gRPC-Web (`application/grpc-web`, `application/grpc-web-text`, with or without `+proto`) at `/package.Service/Method` for registered services reached through a connection. Messages are forwarded as wire bytes without decoding; unary and server-streaming calls work over HTTP/1.1 and HTTP/2, with the status in a trailer frame. `ForwardHeaders`, `ResponseHeaders`, `MaxRequestBytes`, `UnaryTimeout`, `CrossOrigin` and `Shutdown` apply.
+- `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
+
+### Changed
+
+- Requires `resil` v0.4.0.
+- **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
+
 ## [proto 0.3.1] - 2026-12-14
 
 ### Fixed
