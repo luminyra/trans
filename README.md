@@ -4,7 +4,7 @@
 
 | Use case | Module | What it provides |
 | --- | --- | --- |
-| Plain HTTP | `github.com/luminyra/trans` | JSON helpers, the shared error model, rate limit, bulkhead, timeout and CORS middleware, and resilient client transports, using the standard library, errs, veto and resil |
+| Plain HTTP | `github.com/luminyra/trans` | JSON helpers, the shared error model, rate limit, bulkhead, timeout and CORS middleware, resilient client transports and an SSRF guard for outbound requests, using the standard library, errs, veto and resil |
 | Native gRPC | `github.com/luminyra/trans/rpc` | Endpoints, clients, discovery and interceptors in `rpc/mw` |
 | HTTP from a Protobuf contract | `github.com/luminyra/trans/rest` | HTTP/JSON, raw bodies, HTTP streaming, SSE, WebSocket and gRPC-Web, from generated bindings or descriptors at run time |
 
@@ -330,6 +330,29 @@ client := &http.Client{Transport: trans.ChainClient(nil, // nil is http.DefaultT
 ```
 
 `ClientRetry` retries only requests that can be sent again: GET, HEAD, OPTIONS, TRACE, PUT and DELETE, or any method with an `Idempotency-Key` header, without a body or with one that `GetBody` replays, as `http.NewRequest` sets up for byte and string readers. It retries transport errors and 429, 502, 503 and 504 responses; set `resil.Retry.Retryable` to choose, where a response appears as an error with an `HTTPStatus() int` method. A `Retry-After` header replaces the backoff, and when it asks for longer than `MaxDelay` or the request's deadline allows, the response is returned instead. `ClientBreaker` keeps a breaker per host and counts transport errors and 5xx responses as failures; while it is open, requests fail at once with an error that matches `resil.ErrOpen` and maps to 503. `ClientTimeout` covers reading the body too, and its error matches `resil.ErrTimeout`, so the retry and the breaker treat an attempt that took too long as a failure but leave a request its caller cancelled alone. `ClientRetry` and `ClientBreaker` panic on an invalid configuration.
+
+### Fetch URLs that users supply
+
+A client that fetches URLs your users give it, such as webhooks to tenant endpoints, link previews or avatars by URL, can be pointed at `http://169.254.169.254/` to read the cloud's instance credentials, or at an admin port on localhost. A `trans.Guard` refuses such destinations:
+
+```go
+guard, err := trans.NewGuard(trans.GuardConfig{
+	Ports: []uint16{80, 443}, // optional; empty allows any port
+})
+client := guard.Client(nil) // nil copies http.DefaultTransport
+client.Timeout = 10 * time.Second
+client.Transport = trans.ChainClient(client.Transport, trans.ClientRetry(resil.Retry{Attempts: 3}))
+
+if err := guard.CheckURL(u); err != nil { // when the tenant registers the URL
+	return err
+}
+```
+
+The guard checks the IP address of every connection in the dialer's `Control` hook, after DNS resolution and right before connecting, so a host name that resolves to a public address when the URL is registered and to `127.0.0.1` when it is fetched (DNS rebinding) is still refused, and so is a redirect to one. It blocks loopback, unspecified, private (RFC 1918 and IPv6 unique local), link-local (including the metadata service), carrier-grade NAT (`100.64.0.0/10`), multicast, broadcast and the reserved, documentation and benchmarking ranges, and the IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of those. `GuardConfig.Allow` opens prefixes that would be blocked, such as `127.0.0.0/8` in tests; `Deny` adds prefixes, and wins over `Allow`; `Ports` restricts ports. Only TCP and UDP to IP addresses are dialed. Refusals match `trans.ErrBlocked` and `resil.ErrRejected`, so `ClientRetry` does not retry them and `ClientBreaker` does not count them.
+
+`Client` follows up to `MaxRedirects` redirects (five by default; negative returns the redirect response), each checked by `CheckURL` for scheme `http` or `https`, the port and a literal IP address before it is dialed. To guard a transport or dialer of your own, use `guard.Transport(base)`, which copies `base` with `DialContext` set to the guard's and drops `base`'s other dial functions, `guard.DialContext`, or `guard.Control` as a `net.Dialer`'s `Control`, and set `guard.CheckRedirect` on the client.
+
+A proxy defeats the check: the dialer then connects to the proxy, which resolves the target itself. `Transport` therefore sets no proxy, ignoring `HTTPS_PROXY`. If outbound traffic must go through a proxy, the proxy has to enforce the policy itself, as [Smokescreen](https://github.com/stripe/smokescreen) does, and a `Transport` you give a `Proxy` again checks only the proxy's address.
 
 ### Log every call
 
@@ -928,6 +951,7 @@ Measured with the benchmarks in this repository (`make bench`; Go 1.27, darwin/a
 | `trans.ClientRetry`, first attempt succeeds | 8 ns | 0 |
 | `trans.ClientBreaker`, closed | 24 ns | 0 |
 | `trans.ClientTimeout` | 0.22 µs | 6 |
+| `Guard.CheckAddr`, public IPv6 address, port allow-list | 54 ns | 0 |
 | `mw.LimitKeyed` by peer IP, call admitted | 0.10 µs | 1 |
 | `trans.Localize`, request without an error | 0.10 µs | 4 |
 | `trans.LocalizeError`, two veto violations | 2.3 µs | 64 |
@@ -941,7 +965,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker`, `Guard`, `NewGuard`, `GuardConfig`, `ErrBlocked`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
 | rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
