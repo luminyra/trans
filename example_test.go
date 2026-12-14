@@ -39,3 +39,28 @@ func ExampleHandlerFunc() {
 	// 200 application/json {"id":"42"}
 	// 404 application/problem+json {"type":"https://orders.example.com/problems/order-not-found","title":"Not Found","status":404,"detail":"order not found","code":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ORDER_NOT_FOUND","domain":"orders.example.com"}]}
 }
+
+func ExampleCORS() {
+	api := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	handler := trans.Chain(api, trans.CORS(trans.CORSConfig{
+		AllowedOrigins: []string{"https://app.example.com", "https://*.preview.example.com"},
+		AllowedHeaders: []string{"Content-Type", "Authorization"},
+	}))
+
+	r := httptest.NewRequest("OPTIONS", "/v1/orders", nil)
+	r.Header.Set("Origin", "https://pr-7.preview.example.com")
+	r.Header.Set("Access-Control-Request-Method", "POST")
+	r.Header.Set("Access-Control-Request-Headers", "authorization")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	fmt.Println(w.Code, w.Header().Get("Access-Control-Allow-Origin"), w.Header().Get("Access-Control-Allow-Methods"))
+
+	r = httptest.NewRequest("GET", "/v1/orders", nil)
+	r.Header.Set("Origin", "https://evil.example")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	fmt.Printf("%d %q %s\n", w.Code, w.Header().Get("Access-Control-Allow-Origin"), w.Body)
+	// Output:
+	// 204 https://pr-7.preview.example.com GET, HEAD, POST
+	// 200 "" ok
+}

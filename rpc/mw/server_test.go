@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
@@ -356,3 +359,85 @@ type forbiddenError struct{}
 
 func (forbiddenError) Error() string   { return "private scope" }
 func (forbiddenError) Forbidden() bool { return true }
+
+func withPeer(ctx context.Context, addr net.Addr) context.Context {
+	return peer.NewContext(ctx, &peer.Peer{Addr: addr})
+}
+
+func TestLimitKeyed(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	alice := withPeer(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("192.0.2.1:4242")))
+	aliceAgain := withPeer(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:192.0.2.1]:5000")))
+	bob := withPeer(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[2001:db8::2]:4242")))
+	unix := withPeer(t.Context(), &net.UnixAddr{Name: "/run/orders.sock", Net: "unix"})
+	for _, stream := range []bool{false, true} {
+		l, err := resil.NewKeyedLimiter(resil.LimiterConfig{Rate: 1, Per: time.Hour}, 16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := mw.LimitKeyed(l, nil)
+		for i, tc := range []struct {
+			ctx    context.Context
+			method string
+			want   codes.Code
+		}{
+			{alice, method, codes.OK},
+			{aliceAgain, method, codes.ResourceExhausted},
+			{bob, method, codes.OK},
+			{alice, "/grpc.health.v1.Health/Check", codes.OK},
+			{unix, method, codes.OK},
+			{unix, method, codes.OK},
+			{t.Context(), method, codes.OK},
+		} {
+			if got := status.Code(serverCall(m, stream, tc.ctx, tc.method, ok)); got != tc.want {
+				t.Errorf("stream=%v call %d: %v, want %v", stream, i, got, tc.want)
+			}
+		}
+		ctx, cancel := context.WithCancel(bob)
+		cancel()
+		if err := serverCall(m, stream, ctx, method, ok); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled: %v", err)
+		}
+	}
+
+	l, err := resil.NewKeyedLimiter(resil.LimiterConfig{Rate: 1, Per: time.Hour}, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var methods []string
+	byTenant := mw.LimitKeyed(l, func(ctx context.Context, method string) string {
+		methods = append(methods, method)
+		if values := metadata.ValueFromIncomingContext(ctx, "x-tenant"); len(values) == 1 {
+			return values[0]
+		}
+		return ""
+	})
+	shop := metadata.NewIncomingContext(t.Context(), metadata.Pairs("x-tenant", "shop"))
+	if err := serverCall(byTenant, false, shop, method, ok); err != nil {
+		t.Fatal(err)
+	}
+	if err := serverCall(byTenant, false, shop, method, ok); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("second call: %v", err)
+	}
+	if err := serverCall(byTenant, false, t.Context(), method, ok); err != nil {
+		t.Fatalf("exempt call: %v", err)
+	}
+	if len(methods) != 3 || methods[0] != method {
+		t.Errorf("key saw %q", methods)
+	}
+}
+
+func TestPeerIP(t *testing.T) {
+	for want, ctx := range map[string]context.Context{
+		"192.0.2.1":   withPeer(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[::ffff:192.0.2.1]:1"))),
+		"2001:db8::1": withPeer(t.Context(), net.TCPAddrFromAddrPort(netip.MustParseAddrPort("[2001:db8::1]:1"))),
+		"":            t.Context(),
+	} {
+		if got := mw.PeerIP(ctx); got != want {
+			t.Errorf("PeerIP = %q, want %q", got, want)
+		}
+	}
+	if got := mw.PeerIP(withPeer(t.Context(), (*net.TCPAddr)(nil))); got != "" {
+		t.Errorf("nil TCP address: %q", got)
+	}
+}

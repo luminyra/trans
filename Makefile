@@ -81,7 +81,7 @@ cover: ## Fail if a module's statement coverage is below COVER_MIN
 
 bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	@: > bench.txt
-	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... >> "$$root/bench.txt";,rpc rest)
+	$(call in_modules,$(GO) test -run='^$$' -bench='$(BENCH)' -benchmem -count=$(COUNT) ./... >> "$$root/bench.txt";,. rpc rest)
 	@cat bench.txt
 
 examples: ## Run the public examples and the programs under examples/

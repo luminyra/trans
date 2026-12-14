@@ -2,11 +2,15 @@ package mw_test
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"testing"
 
+	"github.com/luminyra/resil"
 	"github.com/luminyra/trans/rpc/mw"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 )
 
 func BenchmarkUnaryMetadata(b *testing.B) {
@@ -19,6 +23,22 @@ func BenchmarkUnaryMetadata(b *testing.B) {
 	handle := func(ctx context.Context, req any) (any, error) {
 		return nil, out(ctx, method, req, nil, nil, invoke)
 	}
+	for b.Loop() {
+		if _, err := in(ctx, nil, info, handle); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkLimitKeyed(b *testing.B) {
+	l, err := resil.NewKeyedLimiter(resil.LimiterConfig{Rate: 1e9}, 1024)
+	if err != nil {
+		b.Fatal(err)
+	}
+	in := mw.LimitKeyed(l, nil).Unary
+	ctx := peer.NewContext(b.Context(), &peer.Peer{Addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort("192.0.2.1:4242"))})
+	info := &grpc.UnaryServerInfo{FullMethod: "/orders.v1.OrderService/GetOrder"}
+	handle := func(context.Context, any) (any, error) { return nil, nil }
 	for b.Loop() {
 		if _, err := in(ctx, nil, info, handle); err != nil {
 			b.Fatal(err)

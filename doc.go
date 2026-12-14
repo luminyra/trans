@@ -8,4 +8,9 @@
 // the three is read from the outermost error of the chain that sets it, so a
 // boundary layer can override what a lower layer set, and an explicit Status
 // takes precedence over a code inferred from a wrapped error.
+//
+// [Limit], [LimitKeyed], [Bulkhead], [Timeout] and [CORS] are server
+// [Middleware] that answer with the same problem details. [ClientTimeout],
+// [ClientRetry] and [ClientBreaker] wrap an http.RoundTripper for calls to
+// other services; compose them with [ChainClient].
 package trans

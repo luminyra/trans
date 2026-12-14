@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -72,6 +74,43 @@ func Deadline(cfg DeadlineConfig) Server {
 // methods are not limited, so probes still succeed under load.
 func Limit(l *resil.Limiter) Server { return admit(l.Do) }
 
+// LimitKeyed gives every caller its own rate limit with l, like [Limit].
+// key names the caller of a call to the full method name, such as its
+// address, its account or its tenant; a nil key uses [PeerIP]. A call for
+// which key returns "" is not limited, so key can exempt trusted callers.
+// Put it after the middleware that identifies the caller when key reads the
+// caller from the context. grpc.health.v1.Health methods are not limited.
+func LimitKeyed(l *resil.KeyedLimiter, key func(ctx context.Context, method string) string) Server {
+	if key == nil {
+		key = func(ctx context.Context, _ string) string { return PeerIP(ctx) }
+	}
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		if healthMethod(method) {
+			return next(ctx)
+		}
+		k := key(ctx, method)
+		if k == "" {
+			return next(ctx)
+		}
+		return capacityError(l.Do(ctx, k, next))
+	})
+}
+
+// PeerIP returns the IP address of the call's TCP peer, or "" for a call
+// without one, such as over a Unix socket or in-process. For a call that the
+// trans/rest gateway makes for an HTTP request, the peer is the HTTP client,
+// after any trusted proxies. It is the default key of [LimitKeyed].
+func PeerIP(ctx context.Context) string {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return ""
+	}
+	if addr, ok := p.Addr.(*net.TCPAddr); ok && addr != nil {
+		return addr.AddrPort().Addr().Unmap().String()
+	}
+	return ""
+}
+
 // Bulkhead limits concurrent RPC handlers using b. grpc.health.v1.Health
 // methods are not limited, so probes still succeed under load.
 func Bulkhead(b *resil.Bulkhead) Server { return admit(b.Do) }
@@ -87,12 +126,17 @@ func admit(do func(context.Context, func(context.Context) error) error) Server {
 		if healthMethod(method) {
 			return next(ctx)
 		}
-		err := do(ctx, next)
-		if errors.Is(err, resil.ErrRejected) {
-			return status.Error(codes.ResourceExhausted, "RPC capacity exhausted")
-		}
-		return err
+		return capacityError(do(ctx, next))
 	})
+}
+
+// capacityError turns a rejection by a limiter or bulkhead into
+// ResourceExhausted.
+func capacityError(err error) error {
+	if errors.Is(err, resil.ErrRejected) {
+		return status.Error(codes.ResourceExhausted, "RPC capacity exhausted")
+	}
+	return err
 }
 
 // Authenticate verifies the Authorization metadata value and passes the
