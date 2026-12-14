@@ -8,6 +8,8 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.3.0] - 2026-12-14
+
 ### Added
 
 - `rest`: gRPC-Web statuses that the gateway writes are translated.
@@ -24,6 +26,7 @@ names the module it affects when that is not the root module.
 
 - **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
 - **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
+- Requires `trans` v0.5.0, `rpc` v0.4.0, `disc` v0.3.0, `resil` v0.5.0 and `veto` v0.3.0.
 
 ## [rpc 0.4.0] - 2026-12-14
 
