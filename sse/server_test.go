@@ -51,10 +51,12 @@ func TestEventFramingAndDisconnect(t *testing.T) {
 		}
 		cancel()
 		res.Body.Close()
-		synctest.Wait()
+		// The bubble's clock moves only once every goroutine in it is
+		// blocked, so the timeout fires only if the subscription never ends,
+		// however long the disconnect takes to reach the handler.
 		select {
 		case <-stopped:
-		default:
+		case <-time.After(time.Minute):
 			t.Fatal("subscription still active")
 		}
 		if err = s.Shutdown(t.Context()); err != nil {
