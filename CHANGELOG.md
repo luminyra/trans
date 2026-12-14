@@ -10,6 +10,9 @@ names the module it affects when that is not the root module.
 
 ### Added
 
+- Translated error messages: a `Translator` interface, which `github.com/luminyra/glot` bundles satisfy; `Localize` middleware, which makes `WriteError`, `HandlerFunc` and the gateway answer in the request's language; `LocalizeError`, `LocalizeProblem` and `LocalizeRequest`; and `Params` for the values a translated business reason mentions.
+- `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
+- `rest`: the gateway answers in the language of the request under `trans.Localize`.
 - HTTP server middleware over resil: `Limit(*resil.Limiter)` and `LimitKeyed(*resil.KeyedLimiter, key)` answer 429 to requests beyond the rate, globally or per caller (`RemoteIP` by default; an empty key is not limited), `Bulkhead(*resil.Bulkhead)` answers 503 beyond its concurrency, and `Timeout(d)` gives each request a deadline, interrupts a stalled body read and answers 504 when the handler returns without a response after the deadline.
 - `CORS(CORSConfig)` answers preflights and adds the CORS headers for listed origins, including `https://*.example.com` subdomain patterns and an `AllowOrigin` function, with allowed methods and headers, credentials, max age and exposed headers. Header values are computed once, so an admitted request allocates nothing. `CORSConfig.Validate` reports an invalid configuration.
 - HTTP client middleware, the counterparts of the `rpc/mw` client interceptors: `ClientMiddleware` and `ChainClient` compose `http.RoundTripper` wrappers; `ClientTimeout` bounds a round trip including its body; `ClientRetry` retries idempotent, replayable requests after transport errors and 429, 502, 503 and 504 responses, honouring `Retry-After` up to `MaxDelay`; `ClientBreaker` keeps a `resil.Breaker` per host that counts transport errors and 5xx responses.
@@ -24,6 +27,7 @@ names the module it affects when that is not the root module.
 ### Changed
 
 - Requires `resil` v0.4.0.
+- **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
 - **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
 
 ## [proto 0.3.1] - 2026-12-14

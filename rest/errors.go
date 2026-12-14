@@ -83,6 +83,7 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 	if p == nil {
 		return 0, "", nil, false
 	}
+	p = trans.LocalizeRequest(r, p, err) // when trans.Localize wraps the gateway
 	if g != nil && g.opts.ErrorBody != nil {
 		// Keep the original fields for the default response. The callback
 		// can choose a different status or return its own JSON body.

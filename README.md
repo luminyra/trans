@@ -522,6 +522,67 @@ when HTTP instrumentation has provided a valid span context.
 
 Handlers and middleware around the gateway, such as authentication, can answer in the same format with `gw.WriteError(w, r, err)`. An application that renders a filtered gRPC error itself can call `rpc.HTTPProblem` to obtain the mapped fields and handle detail encoding errors explicitly.
 
+### Translate error messages
+
+Error messages can follow the client's `Accept-Language`. trans takes a
+`Translator`, one method, and does not depend on a translation library:
+
+```go
+type Translator interface {
+	Translate(acceptLanguage, key string, params map[string]any) (string, bool)
+}
+```
+
+A bundle from [`luminyra/glot`](https://github.com/luminyra/glot) is one, and
+`glot.Builtin()` holds English and Simplified Chinese for veto's rules and the
+canonical codes. Use both middlewares, one per transport:
+
+```go
+bundle, err := glot.Load(glot.Options{Default: "en"}, glot.Builtin(), locales)
+
+// gRPC, and the gateway's calls to it: handler and validation errors.
+unary, stream := mw.ServerChain(mw.Recover(logger), mw.Localize(bundle), mw.Authenticate(verify))
+
+// HTTP: trans.WriteError, trans.HandlerFunc and the gateway's own errors.
+handler := trans.Chain(gw, trans.Localize(bundle))
+```
+
+The keys are looked up in this order:
+
+| Key | Translates | Params |
+| --- | --- | --- |
+| `<domain>/<REASON>` | The message of an error with `trans.Reason` or a `trans.Domain` error | `trans.Params` |
+| `veto/<REASON>` | Each veto violation, and the message joined from them; `veto/OMITTED` counts those beyond 100 | `Violation.Params` |
+| `trans/<CODE>` | A message that is only the default status text, such as `Not Found`; `trans/HTTP_405` and so on for statuses other than the code's own | |
+
+Pass the values a translation mentions where the error is returned:
+
+```go
+return errs.Wrap(errOrderNotFound, "load order", trans.Params("id", id))
+```
+
+Only the message and the violation descriptions change; status, code, domain,
+reason, fields and other details stay. A message that nothing translates,
+such as your own `errs.Public` text without a reason, is left as it is, as is
+one whose translation needs a param the error does not have. Translation is
+by reason, so a custom rule that reuses a built-in reason such as `REQUIRED`
+gets the built-in translation: give a rule with its own wording its own
+reason.
+
+Put `mw.Localize` before the middleware whose errors it should translate,
+such as `mw.Authenticate` and `mw.MapErrors`; request validation runs after
+all of them. It reads the `accept-language` metadata, which gRPC clients set
+themselves and the gateway copies from the `Accept-Language` header. Between
+services, forward it with `mw.Propagate("accept-language")` and
+`mw.PropagateOutgoing()`. A server that translated a status says so in a
+trailer, so a gateway does not translate it again. Validation messages can
+only be translated where the veto error still exists, in the service:
+`trans.Localize` on a gateway cannot translate the violations of a status.
+
+Outside gRPC and HTTP handlers, such as in a job that records an error for a
+user, call `trans.LocalizeError(bundle, language, err)`. A custom error
+writer calls `trans.LocalizeRequest(r, trans.Public(err), err)`.
+
 ### Share a business error reason
 
 Use `trans.Reason(domain, name)` as an attribute on an `errs.New` or
@@ -628,7 +689,7 @@ With `id_field`, each SSE event carries that response field as its ID. With `res
 
 ### Forward request headers
 
-`Authorization`, `traceparent` and `tracestate` become gRPC metadata. To
+`Authorization`, `traceparent`, `tracestate` and `Accept-Language` become gRPC metadata; an `Accept-Language` value that metadata cannot carry is left out. To
 continue the RPC from the span that HTTP instrumentation started, rather than
 from the incoming `traceparent`, set `Options.Propagate` and inject with the
 propagator your HTTP instrumentation uses. trans itself does not depend on
@@ -834,6 +895,9 @@ Measured with the benchmarks in this repository (`make bench`; Go 1.27, darwin/a
 | `trans.ClientBreaker`, closed | 24 ns | 0 |
 | `trans.ClientTimeout` | 0.22 µs | 6 |
 | `mw.LimitKeyed` by peer IP, call admitted | 0.10 µs | 1 |
+| `trans.Localize`, request without an error | 0.10 µs | 4 |
+| `trans.LocalizeError`, two veto violations | 2.1 µs | 51 |
+| Gateway forwarding `Accept-Language`, added to a request that sends it | 0.11 µs | 4 |
 
 The middleware rows measure the middleware alone, with a handler or transport that does nothing. `trans.CORS` computes its header values once and shares them between responses. `trans.Timeout` and `trans.ClientTimeout` pay for the timer context and the copied request. `mw.LimitKeyed` allocates the peer's address string.
 
@@ -843,8 +907,8 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker` |
-| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest` |
+| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
 

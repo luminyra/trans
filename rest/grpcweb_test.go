@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -40,9 +41,7 @@ func webCall(t *testing.T, h http.Handler, path, contentType string, body []byte
 	t.Helper()
 	r := httptest.NewRequest("POST", path, bytes.NewReader(body))
 	r.Header.Set("Content-Type", contentType)
-	for k, v := range header {
-		r.Header[k] = v
-	}
+	maps.Copy(r.Header, header)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	raw := w.Body.Bytes()

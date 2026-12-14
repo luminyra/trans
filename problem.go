@@ -123,6 +123,20 @@ func codeProblem(err error, code Code) *Problem {
 }
 
 func validationProblem(err error, validation *veto.Error) *Problem {
+	data, encodeErr := badRequestJSON(validation)
+	if encodeErr != nil {
+		return &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
+	}
+	p := &Problem{Status: http.StatusBadRequest, Code: InvalidArgument, Message: validation.Error(), Details: []jsontext.Value{data}}
+	if why, ok := reasonKey.Outer(err); ok && validReason(why.Domain, why.Name) {
+		p.Domain, p.Reason = why.Domain, why.Name
+		p.Details = append(p.Details, errorInfoJSON(p.Domain, p.Reason))
+	}
+	return p
+}
+
+// badRequestJSON encodes validation as a google.rpc.BadRequest detail.
+func badRequestJSON(validation *veto.Error) (jsontext.Value, error) {
 	type fieldViolation struct {
 		Field       string `json:"field,omitempty"`
 		Description string `json:"description,omitempty"`
@@ -135,16 +149,7 @@ func validationProblem(err error, validation *veto.Error) *Problem {
 	for _, v := range validation.Violations {
 		detail.Violations = append(detail.Violations, fieldViolation{v.Field, v.Message, v.Reason})
 	}
-	data, encodeErr := json.Marshal(detail)
-	if encodeErr != nil {
-		return &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}
-	}
-	p := &Problem{Status: http.StatusBadRequest, Code: InvalidArgument, Message: validation.Error(), Details: []jsontext.Value{data}}
-	if why, ok := reasonKey.Outer(err); ok && validReason(why.Domain, why.Name) {
-		p.Domain, p.Reason = why.Domain, why.Name
-		p.Details = append(p.Details, errorInfoJSON(p.Domain, p.Reason))
-	}
-	return p
+	return json.Marshal(detail)
 }
 
 func errorInfoJSON(domain, reason string) jsontext.Value {
@@ -183,7 +188,8 @@ func (p *Problem) MarshalJSON() ([]byte, error) {
 	}{typ, title, p.Status, p.Message, p.Code.String(), details})
 }
 
-// WriteError writes Public(err) as an application/problem+json response.
+// WriteError writes Public(err) as an application/problem+json response, in
+// the language of the request when [Localize] wraps the handler.
 // Call it before the response is committed. Like http.Error, it removes the
 // headers that described the successful response, Content-Encoding, ETag,
 // Last-Modified and Cache-Control, so that the problem is neither decoded
@@ -193,6 +199,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	if p == nil {
 		return
 	}
+	p = LocalizeRequest(r, p, err)
 	body, encodeErr := p.MarshalJSON()
 	if encodeErr != nil {
 		p = &Problem{Status: http.StatusInternalServerError, Code: Internal, Message: http.StatusText(http.StatusInternalServerError)}

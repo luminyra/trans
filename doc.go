@@ -9,6 +9,10 @@
 // boundary layer can override what a lower layer set, and an explicit Status
 // takes precedence over a code inferred from a wrapped error.
 //
+// [Localize] translates error messages for the request's Accept-Language with
+// a [Translator], such as a glot bundle, and [Params] supplies the values a
+// translation mentions.
+//
 // [Limit], [LimitKeyed], [Bulkhead], [Timeout] and [CORS] are server
 // [Middleware] that answer with the same problem details. [ClientTimeout],
 // [ClientRetry] and [ClientBreaker] wrap an http.RoundTripper for calls to

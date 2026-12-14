@@ -86,7 +86,8 @@ type Options struct {
 	AllowCrossOrigin bool
 
 	// ForwardHeaders lists additional request headers forwarded to the RPC
-	// as metadata, alongside Authorization and W3C Trace Context.
+	// as metadata, alongside Authorization, W3C Trace Context and
+	// Accept-Language.
 	// Register rejects reserved and connection-level headers.
 	ForwardHeaders []string
 	// ResponseHeaders lists the response metadata keys that Unary,
@@ -384,6 +385,14 @@ func outgoingContext(ctx context.Context, r *http.Request, keys []forwardKey, pr
 		}
 		md[key.metadata] = v
 	}
+	// The language of the client's messages, for mw.Localize and handlers. A
+	// value that metadata cannot carry is left out rather than rejected.
+	if v := r.Header["Accept-Language"]; len(v) > 0 && printable(v) {
+		if md == nil {
+			md = make(metadata.MD, len(keys))
+		}
+		md["accept-language"] = v
+	}
 	// HTTP instrumentation may already have started a child of the inbound
 	// traceparent. Make that active span the RPC's parent on both transports.
 	if propagate != nil {
@@ -402,6 +411,18 @@ func outgoingContext(ctx context.Context, r *http.Request, keys []forwardKey, pr
 		return ctx // Nothing to forward; cancellation already flows through ctx.
 	}
 	return metadata.NewOutgoingContext(ctx, md)
+}
+
+// printable reports whether gRPC metadata can carry every value.
+func printable(values []string) bool {
+	for _, v := range values {
+		for i := range len(v) {
+			if v[i] < 0x20 || v[i] > 0x7e {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // checkForwardHeader rejects headers that are not valid metadata keys or

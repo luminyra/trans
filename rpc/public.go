@@ -71,6 +71,8 @@ func filter(err error) publicStatus {
 			return downstream(original)
 		case publicStatus:
 			filtered = original
+		case localizedStatus:
+			return original.publicStatus
 		default:
 			filtered.status = original.GRPCStatus()
 		}
@@ -89,10 +91,7 @@ func filter(err error) publicStatus {
 	}
 	if p.Code == trans.InvalidArgument && len(p.Details) != 0 {
 		// A custom Problem provider keeps precedence over validation.
-		_, supplied := errors.AsType[interface {
-			error
-			Problem() *trans.Problem
-		}](err)
+		supplied := customProblem(err)
 		if validation, ok := errors.AsType[*veto.Error](err); ok && validation != nil && !supplied {
 			return publicValidation(p, validation)
 		}
@@ -104,6 +103,23 @@ func filter(err error) publicStatus {
 		filtered.problem = p
 	}
 	return filtered
+}
+
+// customProblem reports whether err's chain holds its own public form. The
+// form that trans.LocalizeError adds is a translation, not a custom one.
+func customProblem(err error) bool {
+	type problem interface {
+		error
+		Problem() *trans.Problem
+	}
+	e, ok := errors.AsType[problem](err)
+	if t, translated := e.(interface {
+		Localized() bool
+		Unwrap() error
+	}); translated && t.Localized() {
+		return customProblem(t.Unwrap())
+	}
+	return ok
 }
 
 // statusKey reads trans.Status attributes; the key name comes from trans.
@@ -253,10 +269,15 @@ func Upstream(err error, trailer metadata.MD) error {
 	if e, ok := err.(outbound.Error); ok && e.Public == codes.OK {
 		err = e.Err
 	}
-	if err == nil || len(trailer.Get(publicStatusKey)) > 0 {
-		return err
+	switch {
+	case err == nil:
+		return nil
+	case len(trailer.Get(publicStatusKey)) == 0:
+		return localError{err}
+	case len(trailer.Get(LocalizedKey)) > 0:
+		return localizedUpstream{err}
 	}
-	return localError{err}
+	return err
 }
 
 // localError keeps the original error for logs and masks it on the wire.

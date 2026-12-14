@@ -74,7 +74,7 @@ func (g *Gateway) serveGRPCWeb(w http.ResponseWriter, r *http.Request) {
 		g.WriteError(w, r, newHTTPStatusError(http.StatusUnsupportedMediaType))
 		return
 	}
-	out := webWriter{chunkWriter: chunkWriter{w: w, rc: http.NewResponseController(w)}, text: text}
+	out := webWriter{w: w, rc: http.NewResponseController(w), text: text}
 	h := w.Header()
 	h.Set("Content-Type", media)
 	h.Set("X-Content-Type-Options", "nosniff")
