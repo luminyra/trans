@@ -17,6 +17,11 @@ import (
 // translated error. A call without the metadata gets t's default language.
 // A nil t changes nothing.
 //
+// A server built from rpc.Options, NewEndpoint or rest.NewServer needs only
+// the Translator field of those options, which also covers the gateway's HTTP
+// errors; use Localize for chains assembled by hand. Using both translates
+// once.
+//
 // Put it first, or right after [Log] and [Recover], so that it sees the
 // errors of the other middleware, of [MapErrors] and of request validation,
 // which runs after every interceptor in rpc.Options. The errors rpc.Public

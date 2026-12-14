@@ -188,12 +188,31 @@ func decodeError(err error) error {
 	if want, kind := expectedKind(semantic.GoType); want != 0 && semantic.JSONKind != 0 && semantic.JSONKind != want &&
 		!(want == 't' && semantic.JSONKind == 'f') {
 		violation.Reason, violation.Message = "INVALID_TYPE", "must be "+kind
+		violation.Params = map[string]any{"type": jsonTypeName(want)}
 	}
 	if field == "" {
-		violation.Message = "request body " + violation.Message
+		violation.Message = bodyPrefix + violation.Message
 	}
 	return errs.Wrap(errors.Join(&veto.Error{Violations: []veto.Violation{violation}}, err),
 		"JSON request body does not match the expected schema", Status(InvalidArgument))
+}
+
+// bodyPrefix starts the message of a violation by the body as a whole.
+const bodyPrefix = "request body "
+
+// jsonTypeName names a kind that expectedKind returns, for a translator.
+func jsonTypeName(kind jsontext.Kind) string {
+	switch kind {
+	case '0':
+		return "number"
+	case '"':
+		return "string"
+	case 't':
+		return "boolean"
+	case '{':
+		return "object"
+	}
+	return "array"
 }
 
 // fieldPath turns a JSON pointer into a field path such as "items[2].qty".

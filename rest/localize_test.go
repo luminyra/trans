@@ -183,3 +183,70 @@ func BenchmarkOutgoingLanguage(b *testing.B) {
 		})
 	}
 }
+
+// One setting translates gRPC errors and the gateway's own, for Mount and
+// for Server.
+func TestGatewayTranslator(t *testing.T) {
+	translator := dictionary{
+		"veto/REQUIRED":            "为必填项",
+		"veto/EMAIL":               "必须是邮箱",
+		"trans/NOT_FOUND":          "不存在",
+		"trans/RESOURCE_EXHAUSTED": "太频繁",
+	}
+	serve := func(h http.Handler, method, path, body string) (string, http.Header) {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept-Language", "zh")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var p struct {
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &p); err != nil {
+			t.Fatal(err, w.Body)
+		}
+		return p.Detail, w.Header()
+	}
+	register := func(gateway *Gateway) {
+		t.Helper()
+		if err := gateway.Register(Service{
+			Name:    ordersDesc.ServiceName,
+			Install: func(s grpc.ServiceRegistrar) { s.RegisterService(&ordersDesc, struct{}{}) },
+			Bindings: []Binding{
+				Unary("POST /orders", func(ctx context.Context, req *structpb.Struct, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+					out := new(emptypb.Empty)
+					return out, gateway.Conn().Invoke(ctx, ordersUnary, req, out, opts...)
+				}, Body("*")),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	endpoint := rpc.NewEndpoint("127.0.0.1:0", rpc.Options{Translator: translator})
+	t.Cleanup(func() { _ = endpoint.Close() })
+	mounted := Mount(endpoint, Options{})
+	register(mounted)
+
+	server := NewServer(ServerOptions{
+		GRPCAddr: "127.0.0.1:0", HTTPAddr: "127.0.0.1:0", Translator: translator,
+		Handlers: map[string]http.Handler{"GET /own": trans.HandlerFunc(func(http.ResponseWriter, *http.Request) error {
+			return newHTTPStatusError(http.StatusTooManyRequests)
+		})},
+	})
+	t.Cleanup(func() { _ = server.Close() })
+	register(server.Gateway())
+
+	for name, h := range map[string]http.Handler{"Mount": mounted, "Server": server.http.Handler} {
+		detail, header := serve(h, "POST", "/orders", `{"email":"x"}`)
+		if detail != "name 为必填项; email 必须是邮箱" {
+			t.Error(name, detail)
+		}
+		if detail, header = serve(h, "GET", "/nothing", ""); detail != "不存在" || len(header["Vary"]) != 1 {
+			t.Error(name, "routing:", detail, header)
+		}
+	}
+	if detail, _ := serve(server.http.Handler, "GET", "/own", ""); detail != "太频繁" {
+		t.Error("own handler:", detail)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 
 	"github.com/luminyra/errs"
 )
@@ -52,13 +53,20 @@ func validReason(domain, name string) bool {
 type Domain string
 
 // Error returns an errs error with the canonical code, the reason in d and
-// the public message, which is also its Error text. Like [Reason], it
+// the public message, which is also its Error text. params names the values
+// that a translation of the reason may mention, which [Params] supplies where
+// the error is returned; [Messages] reports them, so that a test can check the
+// translations. Like [Reason], it
 // panics if the domain or the reason is invalid, so declare the errors as
 // package-level variables. Keep the message a fixed string: a client sees it.
 //
 // The error is made by errs.Sentinel, so it records no time or stack trace
 // of the program's initialization; wrap it with errs.Wrap where it is
 // returned to record where the failure happened.
-func (d Domain) Error(code Code, reason, message string) error {
-	return errs.Sentinel(message, Status(code), errs.Public.Attr(message), Reason(string(d), reason))
+func (d Domain) Error(code Code, reason, message string, params ...string) error {
+	attrs := []slog.Attr{Status(code), errs.Public.Attr(message), Reason(string(d), reason)}
+	if len(params) > 0 {
+		attrs = append(attrs, paramNamesKey.Attr(slices.Clone(params)))
+	}
+	return errs.Sentinel(message, attrs...)
 }

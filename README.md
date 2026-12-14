@@ -534,50 +534,73 @@ type Translator interface {
 ```
 
 A bundle from [`luminyra/glot`](https://github.com/luminyra/glot) is one, and
-`glot.Builtin()` holds English and Simplified Chinese for veto's rules and the
-canonical codes. Use both middlewares, one per transport:
+comes with English and Simplified Chinese for everything veto and trans say.
+Set it once:
 
 ```go
-bundle, err := glot.Load(glot.Options{Default: "en"}, glot.Builtin(), locales)
+bundle, err := glot.Load(glot.Options{Default: "en"}, locales)
 
-// gRPC, and the gateway's calls to it: handler and validation errors.
-unary, stream := mw.ServerChain(mw.Recover(logger), mw.Localize(bundle), mw.Authenticate(verify))
+// gRPC and its gateway: handler, validation and routing errors.
+endpoint := rpc.NewEndpoint(":9090", rpc.Options{Translator: bundle})
+gw := rest.Mount(endpoint, rest.Options{})
+// Or rest.NewServer(rest.ServerOptions{Translator: bundle, ...}), which
+// also covers the errors of its other HTTP handlers and middleware.
 
-// HTTP: trans.WriteError, trans.HandlerFunc and the gateway's own errors.
-handler := trans.Chain(gw, trans.Localize(bundle))
+// Plain net/http services.
+handler := trans.Chain(mux, trans.Localize(bundle))
 ```
+
+`rpc.Options.Translator` installs the interceptor itself, outside panic
+recovery and your interceptors, so it sees all their errors. For chains
+assembled by hand, such as for a `grpc.NewServer` of your own without
+`Options.ServerOptions`, use `mw.Localize(bundle)`. Having both translates
+once.
 
 The keys are looked up in this order:
 
 | Key | Translates | Params |
 | --- | --- | --- |
 | `<domain>/<REASON>` | The message of an error with `trans.Reason` or a `trans.Domain` error | `trans.Params` |
-| `veto/<REASON>` | Each veto violation, and the message joined from them; `veto/OMITTED` counts those beyond 100 | `Violation.Params` |
-| `trans/<CODE>` | A message that is only the default status text, such as `Not Found`; `trans/HTTP_405` and so on for statuses other than the code's own | |
+| `veto/<REASON>` | Each veto violation, including `INVALID_TYPE` and `INVALID_VALUE` from `ReadJSON`, and the message joined from them | `Violation.Params`; the type name from `veto/type/<name>` |
+| `field/<path>` | A field's name in the joined message, such as `field/items.sku` or `field/sku` for `items[1].sku`; optional | `index`, `position` |
+| `veto/format/...` | How names, messages and violations are joined | |
+| `trans/<CODE>` | A message that is only the default status text, such as `Not Found`; `trans/HTTP_405` and so on for other statuses | |
+| `trans/INVALID_JSON`, `INVALID_BODY`, `INVALID_REQUEST`, `UNREADABLE_BODY` | The fixed messages for a request that cannot be read | |
 
-Pass the values a translation mentions where the error is returned:
+Pass the values a translation mentions where the error is returned, and name
+them where it is declared:
 
 ```go
+var errOrderNotFound = orders.Error(trans.NotFound, "ORDER_NOT_FOUND", "Order not found.", "id")
+
 return errs.Wrap(errOrderNotFound, "load order", trans.Params("id", id))
 ```
 
+A translation that cannot be rendered, for a missing key or parameter, leaves
+the English message; glot logs it once. So that CI finds it first, give the
+declared errors to the bundle in a test:
+
+```go
+if err := bundle.Require(trans.Messages(errOrderNotFound, errOrderClosed)); err != nil {
+	t.Error(err) // a locale lacks a key, or uses an undeclared parameter
+}
+```
+
 Only the message and the violation descriptions change; status, code, domain,
-reason, fields and other details stay. A message that nothing translates,
-such as your own `errs.Public` text without a reason, is left as it is, as is
-one whose translation needs a param the error does not have. Translation is
-by reason, so a custom rule that reuses a built-in reason such as `REQUIRED`
+reason, fields and other details stay. A message of your own, such as
+`errs.Public` text without a reason, is left as it is. Translation is by
+reason, so a custom rule that reuses a built-in reason such as `REQUIRED`
 gets the built-in translation: give a rule with its own wording its own
 reason.
 
-Put `mw.Localize` before the middleware whose errors it should translate,
-such as `mw.Authenticate` and `mw.MapErrors`; request validation runs after
-all of them. It reads the `accept-language` metadata, which gRPC clients set
+The server reads the `accept-language` metadata, which gRPC clients set
 themselves and the gateway copies from the `Accept-Language` header. Between
 services, forward it with `mw.Propagate("accept-language")` and
 `mw.PropagateOutgoing()`. A server that translated a status says so in a
 trailer, so a gateway does not translate it again. Validation messages can
-only be translated where the veto error still exists, in the service:
-`trans.Localize` on a gateway cannot translate the violations of a status.
+only be translated where the veto error still exists, in the service. The
+gateway reports a request body that does not fit its Protobuf message
+without naming the field.
 
 Outside gRPC and HTTP handlers, such as in a job that records an error for a
 user, call `trans.LocalizeError(bundle, language, err)`. A custom error
@@ -896,7 +919,7 @@ Measured with the benchmarks in this repository (`make bench`; Go 1.27, darwin/a
 | `trans.ClientTimeout` | 0.22 µs | 6 |
 | `mw.LimitKeyed` by peer IP, call admitted | 0.10 µs | 1 |
 | `trans.Localize`, request without an error | 0.10 µs | 4 |
-| `trans.LocalizeError`, two veto violations | 2.1 µs | 51 |
+| `trans.LocalizeError`, two veto violations | 2.3 µs | 64 |
 | Gateway forwarding `Accept-Language`, added to a request that sends it | 0.11 µs | 4 |
 
 The middleware rows measure the middleware alone, with a handler or transport that does nothing. `trans.CORS` computes its header values once and shares them between responses. `trans.Timeout` and `trans.ClientTimeout` pay for the timer context and the copied request. `mw.LimitKeyed` allocates the peer's address string.
@@ -907,7 +930,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `ClientMiddleware`, `ChainClient`, `ClientTimeout`, `ClientRetry`, `ClientBreaker`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
 | rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |

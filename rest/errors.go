@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
@@ -35,6 +36,9 @@ func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	g.logError(r, httpCode, err)
 	w.Header().Del("Content-Length")
+	if g != nil && g.opts.RPC.Translator != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
+		w.Header().Add("Vary", "Accept-Language")
+	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(httpCode)
@@ -69,6 +73,15 @@ func (g *Gateway) logError(r *http.Request, status int, err error) {
 	logger.LogAttrs(ctx, level, "http gateway error", attrs...)
 }
 
+// localize translates p for r: with the translator of trans.Localize, when it
+// wraps the gateway, or else with that of Options.RPC.
+func (g *Gateway) localize(r *http.Request, p *trans.Problem, err error) *trans.Problem {
+	if out := trans.LocalizeRequest(r, p, err); out != p || g == nil || g.opts.RPC.Translator == nil || r == nil {
+		return out
+	}
+	return trans.LocalizeProblem(g.opts.RPC.Translator, strings.Join(r.Header["Accept-Language"], ","), p, err)
+}
+
 // renderError returns false when err does not represent a failure.
 func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, bool) {
 	var p *trans.Problem
@@ -83,7 +96,7 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 	if p == nil {
 		return 0, "", nil, false
 	}
-	p = trans.LocalizeRequest(r, p, err) // when trans.Localize wraps the gateway
+	p = g.localize(r, p, err)
 	if g != nil && g.opts.ErrorBody != nil {
 		// Keep the original fields for the default response. The callback
 		// can choose a different status or return its own JSON body.

@@ -1,13 +1,20 @@
 package rpc
 
 import (
+	"cmp"
+	"context"
 	"errors"
+	"log/slog"
+	"strings"
 
+	"github.com/luminyra/errs"
 	"github.com/luminyra/trans"
 	"github.com/luminyra/veto"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	spb "google.golang.org/genproto/googleapis/rpc/status"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
@@ -134,3 +141,39 @@ type localizedUpstream struct{ err error }
 func (e localizedUpstream) Error() string   { return e.err.Error() }
 func (e localizedUpstream) Unwrap() error   { return e.err }
 func (e localizedUpstream) Localized() bool { return true }
+
+// localizer is the interceptor pair of Options.Translator. It runs outside
+// panic recovery, so it recovers from the translator itself.
+type localizer struct {
+	t      trans.Translator
+	logger *slog.Logger
+}
+
+func (l localizer) translate(ctx context.Context, err error) error {
+	language := strings.Join(metadata.ValueFromIncomingContext(ctx, "accept-language"), ",")
+	out := err
+	if p := errs.Recover(func() { out = LocalizeError(l.t, language, err) }); p != nil {
+		cmp.Or(l.logger, slog.Default()).LogAttrs(ctx, slog.LevelError, "translator panic", slog.Any("panic", p))
+		return err
+	}
+	if isLocalized(out) {
+		_ = grpc.SetTrailer(ctx, metadata.Pairs(LocalizedKey, "1"))
+	}
+	return out
+}
+
+func (l localizer) unary(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	resp, err := handler(ctx, req)
+	if err != nil {
+		err = l.translate(ctx, err)
+	}
+	return resp, err
+}
+
+func (l localizer) stream(impl any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	err := handler(impl, ss)
+	if err != nil {
+		err = l.translate(ss.Context(), err)
+	}
+	return err
+}

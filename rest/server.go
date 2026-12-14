@@ -46,6 +46,11 @@ type ServerOptions struct {
 	GRPCAddr, HTTPAddr string
 	// Logger receives recovered handler panics. Nil means slog.Default.
 	Logger *slog.Logger
+	// Translator, when set, answers every error in the language of its
+	// request, native RPCs and HTTP alike: it is the server's
+	// rpc.Options.Translator, and [trans.Localize] with it wraps every HTTP
+	// request.
+	Translator trans.Translator
 
 	// Deadline bounds every RPC, native or from the gateway. The zero
 	// value gives unary calls without a deadline 10 seconds and caps every
@@ -141,7 +146,7 @@ func NewServer(opts ServerOptions) *Server {
 	unary, streams := mw.ServerChain(chain...)
 	endpoint := rpc.NewEndpoint(opts.GRPCAddr, rpc.Options{
 		UnaryInterceptors: unary, StreamInterceptors: streams, StatsHandlers: slices.Clone(ins.StatsHandlers),
-		Logger: opts.Logger,
+		Logger: opts.Logger, Translator: opts.Translator,
 	})
 	gwOpts := opts.Gateway
 	gwOpts.Propagate, gwOpts.Route = ins.Propagate, ins.Route
@@ -168,6 +173,7 @@ func NewServer(opts ServerOptions) *Server {
 	if ready == nil {
 		ready = http.HandlerFunc(s.serveReady)
 	}
+	handler = trans.Localize(opts.Translator)(handler)
 	handler = withProbes(handler, ready)
 	handler = trans.TrustProxies(opts.TrustedProxies...)(handler)
 	timeout := opts.ReadHeaderTimeout

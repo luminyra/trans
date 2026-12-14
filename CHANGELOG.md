@@ -11,6 +11,10 @@ names the module it affects when that is not the root module.
 ### Added
 
 - Translated error messages: a `Translator` interface, which `github.com/luminyra/glot` bundles satisfy; `Localize` middleware, which makes `WriteError`, `HandlerFunc` and the gateway answer in the request's language; `LocalizeError`, `LocalizeProblem` and `LocalizeRequest`; and `Params` for the values a translated business reason mentions.
+- `rpc`: `Options.Translator` translates every error of the server, installing the interceptor itself; a `rest` gateway on those options translates its own HTTP errors too, and `rest.ServerOptions.Translator` covers a whole `rest.Server`.
+- Translated messages name fields by their `field/<path>` labels and join them as the language does (`veto/format/...`); type names and the fixed messages for unreadable requests are translated too.
+- `Messages` lists the keys that translate a set of errors, so that a test can require them.
+- `Domain.Error` takes the names of the params a translation may mention.
 - `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
 - `rest`: the gateway answers in the language of the request under `trans.Localize`.
 - HTTP server middleware over resil: `Limit(*resil.Limiter)` and `LimitKeyed(*resil.KeyedLimiter, key)` answer 429 to requests beyond the rate, globally or per caller (`RemoteIP` by default; an empty key is not limited), `Bulkhead(*resil.Bulkhead)` answers 503 beyond its concurrency, and `Timeout(d)` gives each request a deadline, interrupts a stalled body read and answers 504 when the handler returns without a response after the deadline.

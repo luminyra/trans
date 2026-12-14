@@ -11,7 +11,8 @@
 //
 // [Localize] translates error messages for the request's Accept-Language with
 // a [Translator], such as a glot bundle, and [Params] supplies the values a
-// translation mentions.
+// translation mentions. gRPC servers and their gateway take the translator in
+// rpc.Options. [Messages] lists the keys an API's errors need, for a test.
 //
 // [Limit], [LimitKeyed], [Bulkhead], [Timeout] and [CORS] are server
 // [Middleware] that answer with the same problem details. [ClientTimeout],

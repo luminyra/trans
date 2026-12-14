@@ -5,12 +5,20 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/luminyra/trans"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 )
 
 // Options are the server behaviors shared by native and in-process calls.
 type Options struct {
+	// Translator, when set, answers errors in the language of each call's
+	// accept-language metadata, as [LocalizeError] does: those of the
+	// handler, of request validation, of the interceptors below and of a
+	// recovered panic. The trans/rest gateway on these options also answers
+	// its own HTTP errors in the request's language. A bundle of
+	// github.com/luminyra/glot is a Translator.
+	Translator         trans.Translator
 	UnaryInterceptors  []grpc.UnaryServerInterceptor
 	StreamInterceptors []grpc.StreamServerInterceptor
 	StatsHandlers      []stats.Handler
@@ -50,12 +58,21 @@ func (o Options) Interceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerI
 
 func (o Options) unaryInterceptors() []grpc.UnaryServerInterceptor {
 	r := recoverer{o.Logger}
-	return append(append([]grpc.UnaryServerInterceptor{publicUnary, r.unary}, o.UnaryInterceptors...), validateUnary)
+	chain := []grpc.UnaryServerInterceptor{publicUnary}
+	if o.Translator != nil {
+		// Outside recovery and the caller's interceptors, to see all their errors.
+		chain = append(chain, localizer{o.Translator, o.Logger}.unary)
+	}
+	return append(append(append(chain, r.unary), o.UnaryInterceptors...), validateUnary)
 }
 
 func (o Options) streamInterceptors() []grpc.StreamServerInterceptor {
 	r := recoverer{o.Logger}
-	return append(append([]grpc.StreamServerInterceptor{publicStream, r.stream}, o.StreamInterceptors...), validateStream)
+	chain := []grpc.StreamServerInterceptor{publicStream}
+	if o.Translator != nil {
+		chain = append(chain, localizer{o.Translator, o.Logger}.stream)
+	}
+	return append(append(append(chain, r.stream), o.StreamInterceptors...), validateStream)
 }
 
 func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
