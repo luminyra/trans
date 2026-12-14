@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -341,4 +344,103 @@ func ExampleDynamicServices() {
 	// Output:
 	// response 0801
 	// trailer "grpc-status: 0\r\n"
+}
+
+// Serve HTTPS with HTTP/2 from a certificate that GetCertificate returns,
+// and limit the size of request headers.
+func ExampleNewServer() {
+	// httptest generates a certificate for 127.0.0.1 with its own TLS server,
+	// which this example borrows. A real server loads one with
+	// tls.LoadX509KeyPair.
+	sample := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := sample.TLS.Certificates[0]
+	trusted := x509.NewCertPool()
+	trusted.AddCert(sample.Certificate())
+	sample.Close()
+
+	server := rest.NewServer(rest.ServerOptions{
+		GRPCAddr: "127.0.0.1:0",
+		HTTPAddr: "127.0.0.1:0",
+		// GetCertificate runs for each handshake, so a renewed certificate
+		// needs no restart. TLSConfig makes the server negotiate HTTP/2.
+		TLSConfig: &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return &cert, nil
+		}},
+		// At most 100 streams run at once on each HTTP/2 connection.
+		HTTP2: &http.HTTP2Config{MaxConcurrentStreams: 100},
+		// Request headers over 8 KiB are refused, on HTTP/1 and HTTP/2.
+		MaxHeaderBytes: 8 << 10,
+		Handlers: map[string]http.Handler{"GET /ping": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprint(w, r.Proto)
+		})},
+	})
+	if err := server.Start(context.Background()); err != nil {
+		panic(err)
+	}
+	defer server.Close()
+
+	client := &http.Client{Transport: &http.Transport{
+		TLSClientConfig:   &tls.Config{RootCAs: trusted},
+		ForceAttemptHTTP2: true,
+	}}
+	defer client.CloseIdleConnections()
+	res, err := client.Get("https://" + server.HTTPAddr().String() + "/ping")
+	if err != nil {
+		panic(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	fmt.Println(res.Proto, string(body))
+
+	// The client refuses a header list that the server has not allowed.
+	req, err := http.NewRequest("GET", "https://"+server.HTTPAddr().String()+"/ping", nil)
+	if err != nil {
+		panic(err)
+	}
+	req.Header.Set("X-Padding", string(make([]byte, 16<<10)))
+	_, err = client.Do(req)
+	fmt.Println(err != nil)
+	// Output:
+	// HTTP/2.0 HTTP/2.0
+	// true
+}
+
+// Serve HTTP/1 and HTTP/2 with prior knowledge, without TLS, from one
+// listener, for a gRPC-Web or HTTP/2 proxy in front of the server.
+func ExampleServerOptions_protocols() {
+	var protocols http.Protocols
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+	server := rest.NewServer(rest.ServerOptions{
+		GRPCAddr:  "127.0.0.1:0",
+		HTTPAddr:  "127.0.0.1:0",
+		Protocols: &protocols,
+		Handlers: map[string]http.Handler{"GET /ping": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprint(w, r.Proto)
+		})},
+	})
+	if err := server.Start(context.Background()); err != nil {
+		panic(err)
+	}
+	defer server.Close()
+	url := "http://" + server.HTTPAddr().String() + "/ping"
+
+	// One client speaks HTTP/1 only, the other sends HTTP/2 with prior knowledge.
+	var http1, h2c http.Protocols
+	http1.SetHTTP1(true)
+	h2c.SetUnencryptedHTTP2(true)
+	for _, p := range []*http.Protocols{&http1, &h2c} {
+		client := &http.Client{Transport: &http.Transport{Protocols: p}}
+		res, err := client.Get(url)
+		if err != nil {
+			panic(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		fmt.Println(res.Proto, string(body))
+		client.CloseIdleConnections()
+	}
+	// Output:
+	// HTTP/1.1 HTTP/1.1
+	// HTTP/2.0 HTTP/2.0
 }
