@@ -2,6 +2,7 @@ package rest
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -36,7 +37,7 @@ func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	g.logError(r, httpCode, err)
 	w.Header().Del("Content-Length")
-	if g != nil && g.opts.RPC.Translator != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
+	if g.translator(r) != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
 		w.Header().Add("Vary", "Accept-Language")
 	}
 	w.Header().Set("Content-Type", contentType)
@@ -73,6 +74,19 @@ func (g *Gateway) logError(r *http.Request, status int, err error) {
 	logger.LogAttrs(ctx, level, "http gateway error", attrs...)
 }
 
+// translator returns what translates the errors of r, or nil.
+func (g *Gateway) translator(r *http.Request) trans.Translator {
+	if r != nil {
+		if t := trans.ContextTranslator(r.Context()); t != nil {
+			return t
+		}
+	}
+	if g == nil {
+		return nil
+	}
+	return g.opts.RPC.Translator
+}
+
 // localize translates p for r: with the translator of trans.Localize, when it
 // wraps the gateway, or else with that of Options.RPC.
 func (g *Gateway) localize(r *http.Request, p *trans.Problem, err error) *trans.Problem {
@@ -86,9 +100,12 @@ func (g *Gateway) localize(r *http.Request, p *trans.Problem, err error) *trans.
 func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, bool) {
 	var p *trans.Problem
 	var detailsErr error
-	if _, ok := err.(httpStatusError); ok {
+	_, routing := err.(httpStatusError)
+	_, binding := errors.AsType[*bindError](err)
+	if routing || binding {
 		// The gateway's own routing and binding errors have no gRPC
-		// status or details to filter. Keep them off the RPC path.
+		// details to filter. Keep them off the RPC path, so that their
+		// violations keep the parameters a translator needs.
 		p = trans.Public(err)
 	} else {
 		p, detailsErr = rpc.HTTPProblem(err)

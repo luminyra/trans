@@ -64,7 +64,8 @@ func Params(kv ...any) slog.Attr {
 //     "trans/HTTP_405" and so on for a status other than the code's own;
 //   - "trans/INVALID_JSON", "trans/INVALID_BODY" (the gateway's message for
 //     JSON that does not fit the request message), "trans/INVALID_REQUEST" or
-//     "trans/UNREADABLE_BODY" for the fixed messages of this module.
+//     "trans/UNREADABLE_BODY" or "trans/INVALID_QUERY" for the fixed messages
+//     of this module.
 //
 // Each veto violation is translated from "veto/<REASON>" with its Params, in
 // the message and in the BadRequest details. The param "type" of
@@ -272,6 +273,7 @@ var fixedMessageKeys = map[string]string{
 	"invalid ProtoJSON request body":      "trans/INVALID_BODY",
 	"expected a single JSON request body": "trans/INVALID_JSON",
 	"request body could not be read":      "trans/UNREADABLE_BODY",
+	"invalid query string":                "trans/INVALID_QUERY",
 	"could not read request body":         "trans/UNREADABLE_BODY",
 }
 
@@ -409,6 +411,7 @@ type localizationKey struct{}
 type localization struct {
 	t              Translator
 	acceptLanguage string
+	fromRequest    bool // read the header when an error is written
 }
 
 // Localize returns middleware that records t and the request's
@@ -430,10 +433,38 @@ func Localize(t Translator) Middleware {
 	}
 }
 
+// WithTranslator returns a context that makes the error writers of requests
+// that carry it answer as [Localize] does, in the language of each request's
+// Accept-Language header, which is read only when an error is written. They
+// add Vary: Accept-Language to the error responses alone. A server that must
+// not touch other responses, such as a proxy, or that wants no cost per
+// request sets it once:
+//
+//	server.BaseContext = func(net.Listener) context.Context {
+//		return trans.WithTranslator(context.Background(), bundle)
+//	}
+//
+// A nil t returns ctx.
+func WithTranslator(ctx context.Context, t Translator) context.Context {
+	if t == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, localizationKey{}, &localization{t: t, fromRequest: true})
+}
+
+// ContextTranslator returns the translator that [Localize] or
+// [WithTranslator] recorded in ctx, or nil.
+func ContextTranslator(ctx context.Context) Translator {
+	if l, ok := ctx.Value(localizationKey{}).(*localization); ok {
+		return l.t
+	}
+	return nil
+}
+
 // LocalizeRequest is [LocalizeProblem] with the translator and language
-// that [Localize] recorded for r. Without them, or with a nil r, it returns
-// p. A custom error writer calls it between [Public] and encoding; WriteError
-// already does.
+// that [Localize] or [WithTranslator] recorded for r. Without them, or with a
+// nil r, it returns p. A custom error writer calls it between [Public] and
+// encoding; WriteError already does.
 func LocalizeRequest(r *http.Request, p *Problem, err error) *Problem {
 	if r == nil {
 		return p
@@ -442,5 +473,9 @@ func LocalizeRequest(r *http.Request, p *Problem, err error) *Problem {
 	if !ok {
 		return p
 	}
-	return LocalizeProblem(l.t, l.acceptLanguage, p, err)
+	acceptLanguage := l.acceptLanguage
+	if l.fromRequest {
+		acceptLanguage = strings.Join(r.Header["Accept-Language"], ",")
+	}
+	return LocalizeProblem(l.t, acceptLanguage, p, err)
 }

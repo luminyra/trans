@@ -379,7 +379,7 @@ func TestForwardHeaders(t *testing.T) {
 	for _, value := range []string{"Bearer caf\xe9", "Bearer a\tb"} {
 		bad := httptest.NewRequest("GET", "/echo/headers", nil)
 		bad.Header.Set("X-Tenant", value)
-		if w := serve(g, bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid X-Tenant header") {
+		if w := serve(g, bad); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "X-Tenant has an invalid value") {
 			t.Fatalf("%q forwarded: %d %s", value, w.Code, w.Body)
 		}
 	}

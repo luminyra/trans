@@ -14,6 +14,7 @@ import (
 	"github.com/luminyra/coll"
 	"github.com/luminyra/trans/rest/internal/fieldpath"
 	"github.com/luminyra/trans/rest/route"
+	"github.com/luminyra/veto"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -104,7 +105,7 @@ func bindRequest(msg proto.Message, r *http.Request, params map[string]string, r
 
 	type pathValue struct {
 		resolvedField
-		text string
+		name, text string
 	}
 	path := make([]pathValue, 0, len(params))
 	for name, text := range params {
@@ -112,17 +113,17 @@ func bindRequest(msg proto.Message, r *http.Request, params map[string]string, r
 		if !ok {
 			return status.Errorf(codes.Internal, "unknown HTTP path field %q", name)
 		}
-		path = append(path, pathValue{f, text})
+		path = append(path, pathValue{f, name, text})
 	}
 
 	if resume != "" {
 		values := r.Header.Values("Last-Event-ID")
 		if len(values) > 1 {
-			return status.Error(codes.InvalidArgument, "ambiguous Last-Event-ID")
+			return violation("DUPLICATE_PARAMETER", "Last-Event-ID", "is given more than once")
 		}
 		if len(values) == 1 {
 			if err := setHTTPField(request, rule.resumeFields, values); err != nil {
-				return err
+				return renameField(err, "Last-Event-ID")
 			}
 		}
 	}
@@ -144,7 +145,7 @@ func bindRequest(msg proto.Message, r *http.Request, params map[string]string, r
 				err = setHTTPField(request, e.fields, e.values)
 			}
 			if err != nil {
-				return err
+				return renameField(err, e.name)
 			}
 		}
 	}
@@ -155,7 +156,7 @@ func bindRequest(msg proto.Message, r *http.Request, params map[string]string, r
 			return err
 		}
 		if err := setHTTPField(request, v.fields, []string{v.text}); err != nil {
-			return err
+			return renameField(err, v.name)
 		}
 	}
 	return nil
@@ -163,6 +164,7 @@ func bindRequest(msg proto.Message, r *http.Request, params map[string]string, r
 
 type queryEntry struct {
 	key, mapKey string
+	name        string // as the client wrote it
 	fields      []protoreflect.FieldDescriptor
 	bracket     bool
 	values      []string
@@ -191,28 +193,28 @@ func queryEntries(desc protoreflect.MessageDescriptor, raw string, pathBound fun
 		}
 		if strings.HasPrefix(body, field+".") {
 			// Query values are applied after the body and would replace it.
-			return nil, status.Errorf(codes.InvalidArgument, "query parameter %q overlaps the request body", name)
+			return nil, violation("CONFLICTS_WITH_BODY", name, "is part of the request body")
 		}
 		if field == resume {
-			return nil, status.Errorf(codes.InvalidArgument, "reserved resume field %q", name)
+			return nil, violation("RESERVED_PARAMETER", name, "cannot be set by the query")
 		}
 		key := field
 		if bracket {
 			var ok bool
 			mapKey, ok = strings.CutSuffix(mapKey, "]")
 			if !ok {
-				return nil, status.Errorf(codes.InvalidArgument, "invalid map parameter %q", name)
+				return nil, violation("INVALID_FORMAT", name, "has an invalid format")
 			}
 			key += "[" + mapKey + "]"
 		}
 		// A repeated field takes every value of one parameter. Any other field,
 		// or a field spelled with both its proto and JSON names, is ambiguous.
 		if seen[key] || (len(values) > 1 && (bracket || !fields[len(fields)-1].IsList())) {
-			return nil, status.Errorf(codes.InvalidArgument, "duplicate query parameter %q", name)
+			return nil, violation("DUPLICATE_PARAMETER", name, "is given more than once")
 		}
 		seen[key] = true
 		bound[field] = name
-		entries = append(entries, queryEntry{key: key, mapKey: mapKey, fields: fields, bracket: bracket, values: values})
+		entries = append(entries, queryEntry{key: key, mapKey: mapKey, name: name, fields: fields, bracket: bracket, values: values})
 	}
 	// A message parameter would replace values bound to its own fields.
 	for field, name := range bound {
@@ -223,7 +225,8 @@ func queryEntries(desc protoreflect.MessageDescriptor, raw string, pathBound fun
 			}
 			parent = parent[:i]
 			if other, ok := bound[parent]; ok {
-				return nil, status.Errorf(codes.InvalidArgument, "query parameters %q and %q overlap", other, name)
+				return nil, newBindError(veto.Violation{Field: name, Reason: "CONFLICTS_WITH",
+					Message: "conflicts with " + other, Params: map[string]any{"other": other}})
 			}
 		}
 	}
@@ -236,7 +239,7 @@ func checkOneof(msg protoreflect.Message, fields []protoreflect.FieldDescriptor)
 	for _, field := range fields {
 		if of := field.ContainingOneof(); of != nil && !of.IsSynthetic() {
 			if set := msg.WhichOneof(of); set != nil && set.Number() != field.Number() {
-				return status.Errorf(codes.InvalidArgument, "conflicting values for oneof %q", of.Name())
+				return violation("CONFLICTING_VALUES", string(of.Name()), "takes only one of its alternatives")
 			}
 		}
 		if field.Message() == nil || field.IsList() || field.IsMap() || !msg.Has(field) {
@@ -266,7 +269,7 @@ func decodeJSON(msg proto.Message, raw []byte, fields []protoreflect.FieldDescri
 	}
 	if err := unmarshalBody(msg, raw, fields, types); err != nil {
 		if status.Code(err) == codes.InvalidArgument {
-			return bodyError(raw)
+			return bodyError(msg.ProtoReflect(), raw, fields, types)
 		}
 		return err
 	}
@@ -289,13 +292,29 @@ func readAll(body io.Reader, n int64) ([]byte, error) {
 
 // bodyError explains a rejected body. It runs only after decoding failed,
 // so valid requests parse their JSON once.
-func bodyError(raw []byte) error {
+func bodyError(msg protoreflect.Message, raw []byte, fields []protoreflect.FieldDescriptor, types typeResolver) error {
 	decoder := jsontext.NewDecoder(bytes.NewReader(raw))
 	if _, err := decoder.ReadValue(); err != nil {
 		return status.Error(codes.InvalidArgument, "invalid JSON request body")
 	}
 	if _, err := decoder.ReadValue(); err != io.EOF {
 		return status.Error(codes.InvalidArgument, "expected a single JSON request body")
+	}
+	l := locator{unmarshalOptions(types)}
+	l.options.AllowPartial = true // One value at a time.
+	switch desc := msg.Descriptor(); {
+	case len(fields) > 0:
+		parent, field := fieldParent(msg, fields)
+		return newBindError(l.field(parent, field, raw, "", 0))
+	case !isWellKnown(desc.FullName()):
+		if v, ok := l.message(msg, raw, "", 0); ok {
+			return newBindError(v)
+		}
+	default:
+		// The body is the JSON form of the type itself.
+		if v := wrongValue("", messageType(desc), raw, false); v.Reason == "INVALID_TYPE" {
+			return newBindError(v)
+		}
 	}
 	return status.Error(codes.InvalidArgument, "invalid ProtoJSON request body")
 }

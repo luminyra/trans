@@ -13,6 +13,9 @@ names the module it affects when that is not the root module.
 - Translated error messages: a `Translator` interface, which `github.com/luminyra/glot` bundles satisfy; `Localize` middleware, which makes `WriteError`, `HandlerFunc` and the gateway answer in the request's language; `LocalizeError`, `LocalizeProblem` and `LocalizeRequest`; and `Params` for the values a translated business reason mentions.
 - `rpc`: `Options.Translator` translates every error of the server, installing the interceptor itself; a `rest` gateway on those options translates its own HTTP errors too, and `rest.ServerOptions.Translator` covers a whole `rest.Server`.
 - Translated messages name fields by their `field/<path>` labels and join them as the language does (`veto/format/...`); type names and the fixed messages for unreadable requests are translated too.
+- `WithTranslator` records a translator in a context, such as a server's base context, and `ContextTranslator` returns it; error responses then carry `Vary: Accept-Language`.
+- `rest`: gRPC-Web statuses that the gateway writes are translated.
+- **Behavior change:** `rest` answers a request that does not fit its binding with veto field violations: `INVALID_TYPE` or `INVALID_VALUE` for a JSON value in the body, found without reading protojson's error text, and reasons such as `DUPLICATE_PARAMETER` and `CONFLICTS_WITH` for path and query parameters. Messages such as `invalid value for "quantity"` become `quantity must be a number`.
 - `Messages` lists the keys that translate a set of errors, so that a test can require them.
 - `Domain.Error` takes the names of the params a translation may mention.
 - `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.

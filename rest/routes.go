@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"github.com/luminyra/trans/rest/route"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type adapterKind uint8
@@ -208,7 +206,7 @@ func (g *Gateway) checkForwarded(r *http.Request) error {
 		for _, v := range r.Header[key.header] {
 			for i := range len(v) {
 				if v[i] < 0x20 || v[i] > 0x7e {
-					return status.Errorf(codes.InvalidArgument, "invalid %s header", key.header)
+					return violation("INVALID_VALUE", key.header, "has an invalid value")
 				}
 			}
 		}

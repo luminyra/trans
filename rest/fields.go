@@ -7,15 +7,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func setHTTPField(msg protoreflect.Message, fields []protoreflect.FieldDescriptor, values []string) error {
 	parent, field := fieldParent(msg, fields)
 	if len(values) == 0 || field.IsMap() || (!field.IsList() && len(values) != 1) {
-		return status.Errorf(codes.InvalidArgument, "invalid values for %q", field.Name())
+		return violation("INVALID_VALUE", string(field.Name()), "has an invalid value")
 	}
 	dst := parent.NewField(field)
 	if field.IsList() {
@@ -41,7 +39,7 @@ func setHTTPField(msg protoreflect.Message, fields []protoreflect.FieldDescripto
 func setHTTPMap(msg protoreflect.Message, fields []protoreflect.FieldDescriptor, key string, values []string) error {
 	parent, field := fieldParent(msg, fields)
 	if !field.IsMap() || len(values) != 1 {
-		return status.Errorf(codes.InvalidArgument, "invalid map value for %q", field.Name())
+		return violation("INVALID_VALUE", string(field.Name()), "has an invalid value")
 	}
 	k, err := parseFieldValue(field.MapKey(), key, protoreflect.Value{})
 	if err != nil {
@@ -49,7 +47,7 @@ func setHTTPMap(msg protoreflect.Message, fields []protoreflect.FieldDescriptor,
 	}
 	dst := parent.Mutable(field).Map()
 	if dst.Has(k.MapKey()) {
-		return status.Errorf(codes.InvalidArgument, "duplicate map key for %q", field.Name())
+		return violation("DUPLICATE_PARAMETER", string(field.Name()), "is given more than once")
 	}
 	value, err := parseFieldValue(field.MapValue(), values[0], dst.NewValue())
 	if err != nil {
@@ -219,9 +217,21 @@ func parseFieldValue(field protoreflect.FieldDescriptor, text string, dst protor
 		value = dst
 	}
 	if err != nil || !value.IsValid() {
-		return protoreflect.Value{}, status.Errorf(codes.InvalidArgument, "invalid value for %q", field.Name())
+		return protoreflect.Value{}, wrongText(field, text)
 	}
 	return value, nil
+}
+
+// wrongText describes a path or query value that field does not take. Text
+// has no JSON type, so only a number or a boolean that does not read as one
+// is a matter of type.
+func wrongText(field protoreflect.FieldDescriptor, text string) error {
+	name := string(field.Name())
+	switch want := jsonType(field); {
+	case want == "number" && !isNumberText(text), want == "boolean" && text != "true" && text != "false":
+		return newBindError(typeMismatch(name, want))
+	}
+	return newBindError(invalidValue(name))
 }
 
 func parseMessage(text string, msg protoreflect.Message) error {

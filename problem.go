@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/luminyra/errs"
@@ -207,6 +208,10 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	for _, key := range []string{"Content-Length", "Content-Encoding", "Etag", "Last-Modified", "Cache-Control"} {
 		w.Header().Del(key)
+	}
+	// Localize added it already; WithTranslator leaves it to error responses.
+	if r != nil && ContextTranslator(r.Context()) != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
+		w.Header().Add("Vary", "Accept-Language")
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

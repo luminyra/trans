@@ -97,6 +97,13 @@ func (g *Gateway) serveGRPCWeb(w http.ResponseWriter, r *http.Request) {
 	}
 	if unknown != nil {
 		g.logError(r, http.StatusNotFound, unknown) // A client's mistake, as a missing route is.
+		if t := g.translator(r); t != nil {
+			// The names in the message are the client's own; say what the
+			// status says.
+			if m, ok := t.Translate(strings.Join(r.Header["Accept-Language"], ","), "trans/UNIMPLEMENTED", nil); ok {
+				unknown = status.Error(codes.Unimplemented, m)
+			}
+		}
 		writeWebStatus(&out, unknown, nil, nil)
 		return
 	}
@@ -253,6 +260,13 @@ func (g *Gateway) webStatus(out *webWriter, r *http.Request, err error, trailer 
 	if err != nil {
 		if p, _ := rpc.HTTPProblem(err); p != nil {
 			g.logError(r, p.Status, err)
+			// Translate the message of what the gateway would tell a browser,
+			// keeping the status's details.
+			if out := g.localize(r, p, err); out != p && out.Message != p.Message {
+				st := status.Convert(rpc.Public(err)).Proto()
+				st.Message = out.Message
+				err = status.ErrorProto(st)
+			}
 		}
 	}
 	writeWebStatus(out, err, trailer, g.respond)

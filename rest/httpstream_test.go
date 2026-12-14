@@ -266,7 +266,7 @@ func TestServerStreamNDJSON(t *testing.T) {
 			r.Header.Set("Grpc-Timeout", "x")
 			return r
 		}(), 400, "Grpc-Timeout"},
-		{"bad query", request("GET", "/tail?value=a&value=b", "", ""), 400, "duplicate query parameter"},
+		{"bad query", request("GET", "/tail?value=a&value=b", "", ""), 400, "value is given more than once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := serve(g, tc.r)

@@ -565,7 +565,7 @@ The keys are looked up in this order:
 | `field/<path>` | A field's name in the joined message, such as `field/items.sku` or `field/sku` for `items[1].sku`; optional | `index`, `position` |
 | `veto/format/...` | How names, messages and violations are joined | |
 | `trans/<CODE>` | A message that is only the default status text, such as `Not Found`; `trans/HTTP_405` and so on for other statuses | |
-| `trans/INVALID_JSON`, `INVALID_BODY`, `INVALID_REQUEST`, `UNREADABLE_BODY` | The fixed messages for a request that cannot be read | |
+| `trans/INVALID_JSON`, `INVALID_BODY`, `INVALID_REQUEST`, `UNREADABLE_BODY`, `INVALID_QUERY` | The fixed messages for a request that cannot be read | |
 
 Pass the values a translation mentions where the error is returned, and name
 them where it is declared:
@@ -598,9 +598,18 @@ themselves and the gateway copies from the `Accept-Language` header. Between
 services, forward it with `mw.Propagate("accept-language")` and
 `mw.PropagateOutgoing()`. A server that translated a status says so in a
 trailer, so a gateway does not translate it again. Validation messages can
-only be translated where the veto error still exists, in the service. The
-gateway reports a request body that does not fit its Protobuf message
-without naming the field.
+only be translated where the veto error still exists, in the service.
+
+The `rest` gateway reports what does not fit a request the same way, as field
+violations: a JSON value of the wrong type, as in `items[2].quantity must be
+a number`, and a path or query parameter that cannot be read, is repeated or
+conflicts with another. Fields have the names that the client used. A body
+that fails for another reason, such as two members of one oneof, gets
+`INVALID_BODY` without a field.
+
+A server that must not add `Vary` to every response, such as a proxy, or
+wants no cost per request, records the translator once instead:
+`server.BaseContext` returning `trans.WithTranslator(ctx, bundle)`.
 
 Outside gRPC and HTTP handlers, such as in a job that records an error for a
 user, call `trans.LocalizeError(bundle, language, err)`. A custom error

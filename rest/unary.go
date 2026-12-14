@@ -225,7 +225,7 @@ func unaryContext(r *http.Request, timeout time.Duration) (context.Context, cont
 	if v := r.Header.Get("Grpc-Timeout"); v != "" {
 		d, ok := parseGRPCTimeout(v)
 		if !ok {
-			return nil, nil, status.Error(codes.InvalidArgument, "invalid Grpc-Timeout header")
+			return nil, nil, violation("INVALID_FORMAT", "Grpc-Timeout", "has an invalid format")
 		}
 		if !bounded || d < timeout {
 			timeout, bounded = d, true

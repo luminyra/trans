@@ -193,8 +193,8 @@ func TestBodyErrorMessages(t *testing.T) {
 	for _, tc := range []struct{ body, field, detail string }{
 		{"{", "", "invalid JSON request body"},
 		{`{} {}`, "", "expected a single JSON request body"},
-		{`{"name": 4}`, "", "invalid ProtoJSON request body"},
-		{`4`, "options", "invalid ProtoJSON request body"},
+		{`{"name": 4}`, "", "name must be a string"},
+		{`4`, "options", "request body must be an object"},
 		{" \n\t ", "", ""},
 	} {
 		msg := new(descriptorpb.FileDescriptorProto)
