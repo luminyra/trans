@@ -3,7 +3,7 @@ module github.com/luminyra/trans/proto
 go 1.27
 
 require (
-	github.com/luminyra/trans/rest v0.2.0
+	github.com/luminyra/trans/rest v0.2.1
 	github.com/luminyra/trans/rpc v0.3.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.85.0
