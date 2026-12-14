@@ -123,7 +123,11 @@ func Timeout(d time.Duration) Middleware {
 			// were just cut off.
 			defer stop()
 			next.ServeHTTP(response, r.WithContext(ctx))
-			if stop() || response.started {
+			stop()
+			// Ask the context, not stop, whether it ended: the handler can
+			// see Done before the AfterFunc has started, and stop then still
+			// reports that it stopped it.
+			if ctx.Err() == nil || response.started {
 				return
 			}
 			if r.ProtoMajor == 1 {
