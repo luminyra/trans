@@ -8,6 +8,12 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [proto 0.3.1] - 2026-12-14
+
+### Fixed
+
+- Requires `rest` v0.2.1, so that a client stream the server rejects no longer makes the next request on the same HTTP/1 connection fail with 499 `CANCELLED`.
+
 ## [rest 0.2.1] - 2026-12-14
 
 ### Fixed
