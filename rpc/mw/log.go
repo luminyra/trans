@@ -15,6 +15,9 @@ type LogConfig struct {
 	// Level returns the level for a finished call by its status code. Nil
 	// means [CodeLevel].
 	Level func(codes.Code) slog.Level
+	// Quiet writes only the records whose level is above Info, those of
+	// calls that warn or fail, for a program that keeps no access log.
+	Quiet bool
 }
 
 // CodeLevel is the default [LogConfig.Level]: Debug for a call that
@@ -62,7 +65,7 @@ func Log(logger *slog.Logger, cfg LogConfig) Server {
 		err := next(ctx)
 		code := status.Code(rpc.Public(err))
 		level := levelOf(code)
-		if !logger.Enabled(ctx, level) {
+		if cfg.Quiet && level <= slog.LevelInfo || !logger.Enabled(ctx, level) {
 			return err
 		}
 		attrs := []slog.Attr{

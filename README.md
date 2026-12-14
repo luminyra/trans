@@ -360,7 +360,7 @@ A proxy defeats the check: the dialer then connects to the proxy, which resolves
 mw.Log(logger, mw.LogConfig{})
 ```
 
-`mw.Log` writes one record per finished call with `rpc.method`, `rpc.code`, `duration` and the error the handler returned, before it is filtered for the client, so the log keeps the cause the client never sees. It never logs requests or responses. Calls that succeed log at Debug, client errors such as `NotFound` at Info, `DeadlineExceeded` at Warn and server faults such as `Internal` or `Unavailable` at Error; set `LogConfig.Level` to change that. Put it after the middleware that identifies the caller, so a log handler can add the caller from the context, and before the middleware that may reject the call.
+`mw.Log` writes one record per finished call with `rpc.method`, `rpc.code`, `duration` and the error the handler returned, before it is filtered for the client, so the log keeps the cause the client never sees. It never logs requests or responses. Calls that succeed log at Debug, client errors such as `NotFound` at Info, `DeadlineExceeded` at Warn and server faults such as `Internal` or `Unavailable` at Error; set `LogConfig.Level` to change that, and `LogConfig.Quiet` to write only the calls that warn or fail, keeping no access log. Put it after the middleware that identifies the caller, so a log handler can add the caller from the context, and before the middleware that may reject the call.
 
 ### Call a server in another process
 

@@ -92,3 +92,20 @@ func (h contextHandler) Handle(ctx context.Context, r slog.Record) error {
 	}
 	return h.Handler.Handle(ctx, r)
 }
+
+// A quiet Log writes the calls that warn or fail, and no others.
+func TestLogQuiet(t *testing.T) {
+	for code, want := range map[codes.Code]bool{codes.OK: false, codes.NotFound: false, codes.DeadlineExceeded: true, codes.Internal: true} {
+		var out bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		_ = serverCall(mw.Log(logger, mw.LogConfig{Quiet: true}), false, t.Context(), "/a.B/C", func(context.Context) error {
+			if code == codes.OK {
+				return nil
+			}
+			return status.Error(code, "x")
+		})
+		if got := out.Len() > 0; got != want {
+			t.Errorf("%s: written %v", code, got)
+		}
+	}
+}
