@@ -10,35 +10,51 @@ names the module it affects when that is not the root module.
 
 ### Added
 
-- `Guard` keeps outbound HTTP away from internal addresses (server-side request forgery), for clients that fetch URLs users supply. It checks each connection's resolved IP in the dialer's `Control` hook, so DNS rebinding and redirects cannot bypass it, and blocks loopback, unspecified, private, unique local, link-local (including 169.254.169.254), carrier-grade NAT, multicast and reserved addresses, including their IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms. `GuardConfig` adds `Allow` and `Deny` prefixes, a `Ports` allow-list and `MaxRedirects` (`DefaultMaxRedirects`, 5). `NewGuard` returns it with `Client`, `Transport` (which sets no proxy), `DialContext`, `Control`, `CheckRedirect`, `CheckURL` and `CheckAddr`; refusals match `ErrBlocked` and `resil.ErrRejected`. Standard library only.
-- Translated error messages: a `Translator` interface, which `github.com/luminyra/glot` bundles satisfy; `Localize` middleware, which makes `WriteError`, `HandlerFunc` and the gateway answer in the request's language; `LocalizeError`, `LocalizeProblem` and `LocalizeRequest`; and `Params` for the values a translated business reason mentions.
 - `rpc`: `Options.Translator` translates every error of the server, installing the interceptor itself; a `rest` gateway on those options translates its own HTTP errors too, and `rest.ServerOptions.Translator` covers a whole `rest.Server`.
-- Translated messages name fields by their `field/<path>` labels and join them as the language does (`veto/format/...`); type names and the fixed messages for unreadable requests are translated too.
-- `WithTranslator` records a translator in a context, such as a server's base context, and `ContextTranslator` returns it; error responses then carry `Vary: Accept-Language`.
+- `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
+- `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
 - `rest`: gRPC-Web statuses that the gateway writes are translated.
 - **Behavior change:** `rest` answers a request that does not fit its binding with veto field violations: `INVALID_TYPE` or `INVALID_VALUE` for a JSON value in the body, found without reading protojson's error text, and reasons such as `DUPLICATE_PARAMETER` and `CONFLICTS_WITH` for path and query parameters. Messages such as `invalid value for "quantity"` become `quantity must be a number`.
-- `Messages` lists the keys that translate a set of errors, so that a test can require them.
-- `Domain.Error` takes the names of the params a translation may mention.
-- `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
 - `rest`: the gateway answers in the language of the request under `trans.Localize`.
-- HTTP server middleware over resil: `Limit(*resil.Limiter)` and `LimitKeyed(*resil.KeyedLimiter, key)` answer 429 to requests beyond the rate, globally or per caller (`RemoteIP` by default; an empty key is not limited), `Bulkhead(*resil.Bulkhead)` answers 503 beyond its concurrency, and `Timeout(d)` gives each request a deadline, interrupts a stalled body read and answers 504 when the handler returns without a response after the deadline.
-- `CORS(CORSConfig)` answers preflights and adds the CORS headers for listed origins, including `https://*.example.com` subdomain patterns and an `AllowOrigin` function, with allowed methods and headers, credentials, max age and exposed headers. Header values are computed once, so an admitted request allocates nothing. `CORSConfig.Validate` reports an invalid configuration.
-- HTTP client middleware, the counterparts of the `rpc/mw` client interceptors: `ClientMiddleware` and `ChainClient` compose `http.RoundTripper` wrappers; `ClientTimeout` bounds a round trip including its body; `ClientRetry` retries idempotent, replayable requests after transport errors and 429, 502, 503 and 504 responses, honouring `Retry-After` up to `MaxDelay`; `ClientBreaker` keeps a `resil.Breaker` per host that counts transport errors and 5xx responses.
 - `rest`: `ServerOptions.TLSConfig` serves the HTTP listener over TLS and negotiates HTTP/2 with ALPN; `GetCertificate` replaces certificates without a restart. `Start` fails before listening when the config has no certificate source.
 - `rest`: `ServerOptions.Protocols` (`*http.Protocols`) selects HTTP/1, HTTP/2 and unencrypted HTTP/2 (h2c with prior knowledge); `ServerOptions.HTTP2` (`*http.HTTP2Config`) tunes HTTP/2, such as `MaxConcurrentStreams`; `ServerOptions.MaxHeaderBytes` limits request headers. All use net/http only.
 - `rest`: `DynamicService` and `DynamicServices` build a service's bindings at run time from its descriptor (`protoreflect.ServiceDescriptor` or `*protoregistry.Files`), reading `google.api.http` (with `additional_bindings`, `body`, `response_body`, custom methods), `trans.v1.sse` and `trans.v1.ws` as protoc-gen-go-trans does. They call the backend through a `grpc.ClientConnInterface` with dynamicpb messages and support unary, server-streaming (NDJSON or raw `HttpBody`), client-streaming, SSE and WebSocket bindings with the typed bindings' error mapping, header forwarding, timeouts and size limits. ProtoJSON resolves `google.protobuf.Any` against the descriptor's files first.
 - `rest`: `ReflectFiles` fetches a server's descriptors, with their imports, over gRPC server reflection (`grpc.reflection.v1`).
 - `rest`: `Gateway.Replace`, `Gateway.ReplaceAll` and `Gateway.Remove` add, replace and remove route-only services (no `Install`) at run time. Each call checks everything first and publishes the new route table in one atomic step; `ReplaceAll` lets a route move between services in one reload.
 - `rest`: `Options.GRPCWeb` serves gRPC-Web (`application/grpc-web`, `application/grpc-web-text`, with or without `+proto`) at `/package.Service/Method` for registered services reached through a connection. Messages are forwarded as wire bytes without decoding; unary and server-streaming calls work over HTTP/1.1 and HTTP/2, with the status in a trailer frame. `ForwardHeaders`, `ResponseHeaders`, `MaxRequestBytes`, `UnaryTimeout`, `CrossOrigin` and `Shutdown` apply.
-- `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
+
+### Changed
+
+- **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
+- **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
+
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- `Guard` keeps outbound HTTP away from internal addresses (server-side request forgery), for clients that fetch URLs users supply. It checks each connection's resolved IP in the dialer's `Control` hook, so DNS rebinding and redirects cannot bypass it, and blocks loopback, unspecified, private, unique local, link-local (including 169.254.169.254), carrier-grade NAT, multicast and reserved addresses, including their IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms. `GuardConfig` adds `Allow` and `Deny` prefixes, a `Ports` allow-list and `MaxRedirects` (`DefaultMaxRedirects`, 5). `NewGuard` returns it with `Client`, `Transport` (which sets no proxy), `DialContext`, `Control`, `CheckRedirect`, `CheckURL` and `CheckAddr`; refusals match `ErrBlocked` and `resil.ErrRejected`. Standard library only.
+- Translated error messages: a `Translator` interface, which `github.com/luminyra/glot` bundles satisfy; `Localize` middleware, which makes `WriteError`, `HandlerFunc` and the gateway answer in the request's language; `LocalizeError`, `LocalizeProblem` and `LocalizeRequest`; and `Params` for the values a translated business reason mentions.
+- Translated messages name fields by their `field/<path>` labels and join them as the language does (`veto/format/...`); type names and the fixed messages for unreadable requests are translated too.
+- `WithTranslator` records a translator in a context, such as a server's base context, and `ContextTranslator` returns it; error responses then carry `Vary: Accept-Language`.
+- `Messages` lists the keys that translate a set of errors, so that a test can require them.
+- `Domain.Error` takes the names of the params a translation may mention.
+- HTTP server middleware over resil: `Limit(*resil.Limiter)` and `LimitKeyed(*resil.KeyedLimiter, key)` answer 429 to requests beyond the rate, globally or per caller (`RemoteIP` by default; an empty key is not limited), `Bulkhead(*resil.Bulkhead)` answers 503 beyond its concurrency, and `Timeout(d)` gives each request a deadline, interrupts a stalled body read and answers 504 when the handler returns without a response after the deadline.
+- `CORS(CORSConfig)` answers preflights and adds the CORS headers for listed origins, including `https://*.example.com` subdomain patterns and an `AllowOrigin` function, with allowed methods and headers, credentials, max age and exposed headers. Header values are computed once, so an admitted request allocates nothing. `CORSConfig.Validate` reports an invalid configuration.
+- HTTP client middleware, the counterparts of the `rpc/mw` client interceptors: `ClientMiddleware` and `ChainClient` compose `http.RoundTripper` wrappers; `ClientTimeout` bounds a round trip including its body; `ClientRetry` retries idempotent, replayable requests after transport errors and 429, 502, 503 and 504 responses, honouring `Retry-After` up to `MaxDelay`; `ClientBreaker` keeps a `resil.Breaker` per host that counts transport errors and 5xx responses.
+
+### Changed
+
+- Requires `resil` v0.5.0 and `veto` v0.3.0.
+
+## [ws 0.4.0] - 2026-12-14
+
+### Added
+
 - `ws`: `Conn.WriteMessages` sends a batch of messages of one kind under one write lock and deadline, with one system call where the frames fit its buffers; larger server payloads join the same writev call without a copy. `Conn.RemoteAddr` and `Conn.LocalAddr` return the connection's addresses.
 
 ### Changed
 
-- Requires `resil` v0.4.0.
-- **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
 - `ws`: an idle `Conn` holds no read or write buffer. Headers are read into a 128-byte field of the connection, the rest of a frame into a pooled buffer returned once its bytes are consumed, and frames are assembled in pooled buffers; `Upgrade` and `Serve` also drop the hijacked `bufio` buffers that `net/http` keeps while the handler runs. A server connection waiting in `ReadMessage` uses about 12.6 KB instead of 24.9 KB, including its goroutine stack.
-- **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
 
 ## [proto 0.3.1] - 2026-12-14
 
