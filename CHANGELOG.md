@@ -10,9 +10,6 @@ names the module it affects when that is not the root module.
 
 ### Added
 
-- `rpc`: `Options.Translator` translates every error of the server, installing the interceptor itself; a `rest` gateway on those options translates its own HTTP errors too, and `rest.ServerOptions.Translator` covers a whole `rest.Server`.
-- `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
-- `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
 - `rest`: gRPC-Web statuses that the gateway writes are translated.
 - **Behavior change:** `rest` answers a request that does not fit its binding with veto field violations: `INVALID_TYPE` or `INVALID_VALUE` for a JSON value in the body, found without reading protojson's error text, and reasons such as `DUPLICATE_PARAMETER` and `CONFLICTS_WITH` for path and query parameters. Messages such as `invalid value for "quantity"` become `quantity must be a number`.
 - `rest`: the gateway answers in the language of the request under `trans.Localize`.
@@ -27,6 +24,18 @@ names the module it affects when that is not the root module.
 
 - **Behavior change:** `rest` forwards the `Accept-Language` request header to RPCs as `accept-language` metadata, on in-process and remote calls, without listing it in `ForwardHeaders`. A value that metadata cannot carry is left out.
 - **Behavior change:** `rest`: streaming bindings call `RecvMsg` and `SendMsg` on the stream that the client method returns, as the generated `Recv` and `Send` do, and an SSE or NDJSON stream receives every response into one reused message. A hand-written stream that overrides only `Recv` or `Send` must implement `RecvMsg` and `SendMsg` instead. Generated clients are unaffected. SSE events allocate one object fewer.
+
+## [rpc 0.4.0] - 2026-12-14
+
+### Added
+
+- `rpc`: `Options.Translator` translates every error of the server, installing the interceptor itself; a `rest` gateway on those options translates its own HTTP errors too, and `rest.ServerOptions.Translator` covers a whole `rest.Server`.
+- `rpc`: `mw.Localize` translates the errors of unary and streaming RPCs for their `accept-language` metadata; `rpc.LocalizeError` does it for one error, and the `rpc.LocalizedKey` trailer keeps a gateway from translating a status twice.
+- `rpc`: `mw.LimitKeyed(*resil.KeyedLimiter, key)` gives each caller its own rate limit, keyed by `mw.PeerIP` by default, and `mw.PeerIP` returns the IP address of a call's TCP peer.
+
+### Changed
+
+- Requires `trans` v0.5.0, `seal` v0.3.0, `disc` v0.3.0, `resil` v0.5.0 and `veto` v0.3.0.
 
 ## [0.5.0] - 2026-12-14
 
