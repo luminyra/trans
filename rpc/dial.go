@@ -86,6 +86,14 @@ func Dial(target string, opts ClientOptions) (*grpc.ClientConn, error) {
 
 type directoryBuilder struct{ directory disc.Discoverer }
 
+type instanceKey string
+
+// InstanceMetadata reads a discovery metadata value from a resolved address.
+func InstanceMetadata(addr resolver.Address, key string) (string, bool) {
+	v, ok := addr.Attributes.Value(instanceKey(key)).(string)
+	return v, ok
+}
+
 // Scheme identifies the connection-local discovery resolver.
 func (directoryBuilder) Scheme() string { return "disc" }
 
@@ -102,7 +110,7 @@ func (b directoryBuilder) Build(target resolver.Target, conn resolver.ClientConn
 				endpoints := coll.Map(instances, func(inst disc.Instance) resolver.Endpoint {
 					var attrs *attributes.Attributes
 					for k, v := range inst.Meta {
-						attrs = attrs.WithValue(k, v)
+						attrs = attrs.WithValue(instanceKey(k), v)
 					}
 					return resolver.Endpoint{Addresses: []resolver.Address{{Addr: inst.Addr, Attributes: attrs}}}
 				})

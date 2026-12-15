@@ -99,7 +99,7 @@ func publicProblem(err error) *Problem {
 // status that cannot be written: without a valid status it uses the code's,
 // and without a valid code it reports Internal.
 func checkedProblem(p *Problem) *Problem {
-	if p != nil && p.Status >= 100 && p.Status <= 999 {
+	if p != nil && p.Status >= 400 && p.Status <= 599 {
 		return p
 	}
 	if p == nil || p.Code == OK || p.Code >= Code(len(codeNames)) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -417,4 +418,14 @@ func TestClientBreaker(t *testing.T) {
 		}
 	}()
 	ClientBreaker(resil.BreakerConfig{Failures: -1})
+}
+
+func TestBreakerEvictsOldHosts(t *testing.T) {
+	rt := ClientBreaker(resil.BreakerConfig{Failures: 1, Cooldown: time.Hour})(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+	for i := 0; i <= 1024; i++ {
+		_, _ = rt.RoundTrip(httptest.NewRequest("GET", "http://h"+strconv.Itoa(i), nil))
+	}
+	if _, err := rt.RoundTrip(httptest.NewRequest("GET", "http://h0", nil)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("old host still tracked: %v", err)
+	}
 }

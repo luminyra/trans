@@ -66,7 +66,7 @@ func TestDirectoryWatchRetryAndClose(t *testing.T) {
 			t.Fatalf("calls=%d errors=%v", calls, cc.failures)
 		}
 		addr := cc.state.Endpoints[0].Addresses[0]
-		if addr.Addr != "orders:9090" || addr.Attributes.Value("zone") != "east" {
+		if zone, ok := InstanceMetadata(addr, "zone"); !ok || zone != "east" || addr.Addr != "orders:9090" || addr.Attributes.Value("zone") != nil {
 			t.Fatal(addr)
 		}
 		r.Close()

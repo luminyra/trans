@@ -36,6 +36,7 @@ func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) 
 		return
 	}
 	g.logError(r, httpCode, err)
+	defer boundWrite(w)()
 	w.Header().Del("Content-Length")
 	if g.translator(r) != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
 		w.Header().Add("Vary", "Accept-Language")

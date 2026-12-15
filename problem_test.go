@@ -189,3 +189,11 @@ func TestPublicOutermostWins(t *testing.T) {
 		t.Fatalf("Public = %+v", p)
 	}
 }
+
+func TestProblemErrorStatus(t *testing.T) {
+	for _, code := range []int{101, 200, 399, 600, 999} {
+		if got := Public(suppliedProblem{&Problem{Status: code, Code: NotFound}}); got.Status != 404 {
+			t.Errorf("status %d: %+v", code, got)
+		}
+	}
+}

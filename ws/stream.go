@@ -55,6 +55,8 @@ type BinaryStream interface {
 // application code from 4000 to 4999. The close frame carries a generic
 // reason for the registered codes and none for application codes, unless
 // the error is a [CloseReasoner]. Other codes close with 1011.
+// A WebSocketServerError() bool method returning true selects error-level
+// logging for an application code.
 type CloseCoder interface {
 	error
 	WebSocketCloseCode() int
@@ -222,7 +224,11 @@ func (s *Server) logEnd(ctx context.Context, cause error, code int) {
 	}
 	level := slog.LevelInfo
 	attrs := []slog.Attr{slog.Int("code", code), slog.Any("error", cause)}
-	if code == CloseInternalError {
+	server, _ := errors.AsType[interface {
+		error
+		WebSocketServerError() bool
+	}](cause)
+	if code == CloseInternalError || server != nil && server.WebSocketServerError() {
 		level = slog.LevelError
 	}
 	if p, ok := errors.AsType[*panicError](cause); ok {

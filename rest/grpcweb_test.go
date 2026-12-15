@@ -93,6 +93,13 @@ func TestGRPCWeb(t *testing.T) {
 		t.Error("Authorization was not forwarded")
 	}
 
+	rec := &timedRecorder{ResponseRecorder: httptest.NewRecorder()}
+	req := httptest.NewRequest("POST", "/dyn.v1.Items/Plain", bytes.NewReader(frame(0, itemBytes("ab", 0))))
+	req.Header.Set("Content-Type", grpcWebType)
+	g.ServeHTTP(rec, req)
+	if !rec.read || !rec.write {
+		t.Errorf("web deadlines %+v", rec)
+	}
 	// Text mode: a body of two padded base64 chunks, and a base64 response.
 	f := frame(0, itemBytes("ab", 0))
 	text := base64.StdEncoding.EncodeToString(f[:4]) + base64.StdEncoding.EncodeToString(f[4:])

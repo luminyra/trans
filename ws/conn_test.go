@@ -476,3 +476,48 @@ func FuzzReadMessage(f *testing.F) {
 		}
 	})
 }
+
+func TestUpgradeWriteBounds(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := newConn(a, nil, false, 2, "")
+	defer c.Close()
+	c.autoReply = true
+	c.controlTimeout = 20 * time.Millisecond
+	time.AfterFunc(time.Second, func() { b.Close() })
+	if err := c.WriteMessage(Text, []byte("big")); !errors.Is(err, errMessageTooBig) {
+		t.Errorf("oversize: %v", err)
+	}
+	if err := c.WriteMessages(Text, [][]byte{nil, []byte("big")}); !errors.Is(err, errMessageTooBig) {
+		t.Errorf("oversize batch: %v", err)
+	}
+	if err := c.WriteMessage(Text, nil); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("stalled write: %v", err)
+	}
+}
+func TestBusyPongKeepsReading(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := newConn(a, nil, true, 32, "")
+	defer c.Close()
+	c.controlTimeout = 10 * time.Millisecond
+	c.wlock <- struct{}{}
+	go b.Write(append(encode(true, opPing, nil, nil), encode(true, byte(Text), []byte("ok"), nil)...))
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, data, err := c.ReadMessage(); err != nil || string(data) != "ok" {
+		t.Fatalf("read %q: %v", data, err)
+	}
+}
+func TestFailedPingCloses(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	c := newConn(a, nil, false, 8, "")
+	defer c.Close()
+	s := &Server{WriteTimeout: 10 * time.Millisecond}
+	s.keepAlive(c, time.Millisecond)
+	select {
+	case <-c.closed:
+	default:
+		t.Error("connection left open")
+	}
+}

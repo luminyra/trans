@@ -329,7 +329,7 @@ client := &http.Client{Transport: trans.ChainClient(nil, // nil is http.DefaultT
 	trans.ClientTimeout(2*time.Second))} // per attempt; put it first to bound them all
 ```
 
-`ClientRetry` retries only requests that can be sent again: GET, HEAD, OPTIONS, TRACE, PUT and DELETE, or any method with an `Idempotency-Key` header, without a body or with one that `GetBody` replays, as `http.NewRequest` sets up for byte and string readers. It retries transport errors and 429, 502, 503 and 504 responses; set `resil.Retry.Retryable` to choose, where a response appears as an error with an `HTTPStatus() int` method. A `Retry-After` header replaces the backoff, and when it asks for longer than `MaxDelay` or the request's deadline allows, the response is returned instead. `ClientBreaker` keeps a breaker per host and counts transport errors and 5xx responses as failures; while it is open, requests fail at once with an error that matches `resil.ErrOpen` and maps to 503. `ClientTimeout` covers reading the body too, and its error matches `resil.ErrTimeout`, so the retry and the breaker treat an attempt that took too long as a failure but leave a request its caller cancelled alone. `ClientRetry` and `ClientBreaker` panic on an invalid configuration.
+`ClientRetry` retries only requests that can be sent again: GET, HEAD, OPTIONS, TRACE, PUT and DELETE, or any method with an `Idempotency-Key` header, without a body or with one that `GetBody` replays, as `http.NewRequest` sets up for byte and string readers. It retries transport errors and 429, 502, 503 and 504 responses; set `resil.Retry.Retryable` to choose, where a response appears as an error with an `HTTPStatus() int` method. A `Retry-After` header replaces the backoff, and when it asks for longer than `MaxDelay` or the request's deadline allows, the response is returned instead. `ClientBreaker` keeps a breaker per host (up to 1024, oldest insertion evicted first) and counts transport errors and 5xx responses as failures; while it is open, requests fail at once with an error that matches `resil.ErrOpen` and maps to 503. `ClientTimeout` covers reading the body too, and its error matches `resil.ErrTimeout`, so the retry and the breaker treat an attempt that took too long as a failure but leave a request its caller cancelled alone. `ClientRetry` and `ClientBreaker` panic on an invalid configuration.
 
 ### Fetch URLs that users supply
 
@@ -771,7 +771,13 @@ The gateway logs each error it answers with through the logger of its `rpc.Optio
 
 ### Limit requests
 
+Single request bodies for unary, server-streaming and gRPC-Web calls have a 30-second read deadline, shortened by the call deadline. Complete unary responses and individual gRPC-Web frames have a 10-second write deadline.
+
 `Options.MaxRequestBytes` defaults to 4 MiB. It caps the request body for unary and server-streaming bindings, including raw bodies, and each JSON message in a client-streaming upload. Exceeding the limit returns HTTP 413. A raw client-streaming upload is read in chunks of up to 64 KiB with no total size limit. `Options.UnaryTimeout` bounds each unary call, including reading its request body; a client that is still sending the body when it expires gets 408. A `Grpc-Timeout` request header can shorten that deadline, `0n` included, and an expired call answers 504.
+
+The RPC client trusts the `trans-public-status` trailer to mark details as safe to expose. Use it only with trusted backends or remove the marker at a trusted boundary. Use `rpc.InstanceMetadata` to retrieve discovery metadata from a resolved address.
+
+`trans.Recover` aborts the HTTP exchange after a panic in a started response. Custom problem statuses outside 400–599 fall back to the code's error status.
 
 ### Shut down
 
@@ -896,6 +902,8 @@ mux.HandleFunc("GET /v1/orders:status", func(w http.ResponseWriter, r *http.Requ
 	}, nil)
 })
 ```
+
+An upgraded server connection enforces the configured per-message limit on every outbound frame in a batch and caps writes by WriteTimeout, even after clearing an explicit deadline. A failed keepalive closes the connection. A busy writer may skip a pong. REST WebSocket bindings close with 4000 plus the gRPC status code. Client errors log at Info and server errors at Error.
 
 Each text message from the browser goes to `Send`; each value from `Recv` goes back as a text message until `Recv` returns an error. An empty message calls `CloseSend`, and a `Send` error wrapping `ws.ErrInvalidMessage` closes the session with 1007. Other errors, and panics in the stream's methods, close it with 1011 and are logged with `ws.Server.Logger`. Upgrades from another host are rejected unless `ws.Server.CheckOrigin` allows them; the default compares the `Origin` host and port with the request's and ignores the scheme, so it works behind a proxy that terminates TLS. Idle sessions are kept open with pings. A rejected handshake goes to the last argument, `onError`, with an error whose `HTTPStatus()` method gives the status; `nil` writes problem details.
 

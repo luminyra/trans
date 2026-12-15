@@ -309,3 +309,17 @@ func TestOffersSubprotocol(t *testing.T) {
 		}
 	}
 }
+
+func TestRPCSocketStatus(t *testing.T) {
+	for _, code := range []codes.Code{codes.InvalidArgument, codes.PermissionDenied, codes.Unavailable} {
+		stream := jsonStream{messageStream{ClientStream: duplexStream{recv: func() (*wrapperspb.StringValue, error) { return nil, status.Error(code, "private") }}, newResponse: func() proto.Message { return new(wrapperspb.StringValue) }}}
+		_, err := stream.Recv()
+		coded, ok := err.(interface {
+			WebSocketCloseCode() int
+			WebSocketServerError() bool
+		})
+		if !ok || coded.WebSocketCloseCode() != 4000+int(code) || coded.WebSocketServerError() != (code == codes.Unavailable) {
+			t.Errorf("code %v: %v", code, err)
+		}
+	}
+}

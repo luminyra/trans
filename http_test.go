@@ -177,10 +177,15 @@ func TestRecoverAndChain(t *testing.T) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { slog.SetDefault(quiet) })
 	w = httptest.NewRecorder()
-	Recover(nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "started")
-		panic("failed")
-	})).ServeHTTP(w, r)
+	committed := errs.Recover(func() {
+		Recover(nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "started")
+			panic("failed")
+		})).ServeHTTP(w, r)
+	})
+	if committed == nil || errors.Unwrap(committed) != http.ErrAbortHandler {
+		t.Error("partial response was not aborted")
+	}
 	if w.Code != 200 || w.Body.String() != "started" {
 		t.Fatalf("committed response changed: %d %q", w.Code, w.Body)
 	}

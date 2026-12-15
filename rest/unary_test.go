@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	g "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -162,5 +163,32 @@ func TestUnaryPattern(t *testing.T) {
 	gatewayWithBindings(t, Options{}, Unary("GET   /v1/items", call)).ServeHTTP(w, httptest.NewRequest("GET", "/v1/items", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /v1/items = %d %s", w.Code, w.Body)
+	}
+}
+
+type timedRecorder struct {
+	*httptest.ResponseRecorder
+	read, write bool
+}
+
+func (w *timedRecorder) SetReadDeadline(d time.Time) error {
+	w.read = w.read || !d.IsZero()
+	return nil
+}
+func (w *timedRecorder) SetWriteDeadline(d time.Time) error {
+	w.write = w.write || !d.IsZero()
+	return nil
+}
+func TestDefaultBodyDeadlines(t *testing.T) {
+	call := func(_ context.Context, in *wrapperspb.StringValue, _ ...g.CallOption) (*wrapperspb.StringValue, error) {
+		return in, nil
+	}
+	gw := gatewayWithBindings(t, Options{}, Unary("POST /timed", call, Body("*")))
+	r := httptest.NewRequest("POST", "/timed", strings.NewReader("\"hi\""))
+	r.Header.Set("Content-Type", "application/json")
+	w := &timedRecorder{ResponseRecorder: httptest.NewRecorder()}
+	gw.ServeHTTP(w, r)
+	if !w.read || !w.write || w.Code != 200 {
+		t.Errorf("deadlines %+v code %d", w, w.Code)
 	}
 }

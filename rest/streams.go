@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -123,7 +126,7 @@ func webSocketBinding(pattern string, types typeResolver, newRequest, newRespons
 		g.opts.WebSocket.Serve(w, r, func(ctx context.Context) (WebSocketStream, error) {
 			stream, err := open(g.outgoing(ctx, r))
 			if err != nil {
-				return nil, err
+				return nil, socketError(err)
 			}
 			s := messageStream{ClientStream: stream, newRequest: newRequest, newResponse: newResponse}
 			if binary {
@@ -161,6 +164,22 @@ type messageStream struct {
 	unmarshal               protojson.UnmarshalOptions
 }
 
+type socketStatus struct {
+	error
+	code codes.Code
+}
+
+func (e socketStatus) Unwrap() error              { return e.error }
+func (e socketStatus) WebSocketCloseCode() int    { return 4000 + int(e.code) }
+func (e socketStatus) WebSocketServerError() bool { return trans.Code(e.code).HTTPStatus() >= 500 }
+func socketError(err error) error {
+	if st, ok := status.FromError(err); ok && st.Code() > codes.OK && st.Code() <= codes.Unauthenticated {
+		return socketStatus{err, st.Code()}
+	}
+	return err
+}
+func (s messageStream) CloseSend() error { return socketError(s.ClientStream.CloseSend()) }
+
 // protoStream exchanges binary Protobuf messages.
 type protoStream struct{ messageStream }
 
@@ -173,14 +192,14 @@ func (s protoStream) Send(data []byte) error {
 	if err := proto.Unmarshal(data, msg); err != nil {
 		return errInvalidMessage
 	}
-	return s.SendMsg(msg)
+	return socketError(s.SendMsg(msg))
 }
 
 // Recv encodes the next RPC response as a browser message.
 func (s protoStream) Recv() ([]byte, error) {
 	msg := s.newResponse()
 	if err := s.RecvMsg(msg); err != nil {
-		return nil, err
+		return nil, socketError(err)
 	}
 	return proto.Marshal(msg)
 }
@@ -193,14 +212,14 @@ func (s jsonStream) Send(data []byte) error {
 	if err := s.unmarshal.Unmarshal(data, msg); err != nil {
 		return errInvalidMessage
 	}
-	return s.SendMsg(msg)
+	return socketError(s.SendMsg(msg))
 }
 
 // Recv encodes the next RPC response as a browser message.
 func (s jsonStream) Recv() ([]byte, error) {
 	msg := s.newResponse()
 	if err := s.RecvMsg(msg); err != nil {
-		return nil, err
+		return nil, socketError(err)
 	}
 	return s.marshal.Marshal(msg)
 }

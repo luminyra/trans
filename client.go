@@ -302,8 +302,7 @@ func (e *retryInterrupted) Unwrap() []error {
 //
 // While the circuit is open, requests fail at once with an error that
 // matches resil.ErrOpen and whose HTTPStatus() is 503, so a handler that
-// returns it answers 503. Breakers are kept for every host the client
-// calls; use one per set of dependencies. ClientBreaker panics if cfg is
+// returns it answers 503. Up to 1024 hosts are remembered in insertion order; use one per set of dependencies. ClientBreaker panics if cfg is
 // invalid.
 func ClientBreaker(cfg resil.BreakerConfig) ClientMiddleware {
 	if cfg.IsFailure == nil {
@@ -319,12 +318,19 @@ func ClientBreaker(cfg resil.BreakerConfig) ClientMiddleware {
 	}
 	var mu sync.Mutex
 	breakers := make(map[string]*resil.Breaker)
+	var hosts [1024]string
+	nextHost := 0
 	lookup := func(host string) *resil.Breaker {
 		mu.Lock()
 		defer mu.Unlock()
 		b := breakers[host]
 		if b == nil {
 			b, _ = resil.NewBreaker(cfg) // cfg is valid
+			if len(breakers) == len(hosts) {
+				delete(breakers, hosts[nextHost])
+			}
+			hosts[nextHost] = host
+			nextHost = (nextHost + 1) % len(hosts)
 			breakers[host] = b
 		}
 		return b

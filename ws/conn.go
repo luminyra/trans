@@ -201,7 +201,8 @@ func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadlin
 
 // SetWriteDeadline sets the deadline for WriteMessage, WriteMessages and
 // WriteClose.
-// A zero value means no deadline.
+// A zero value restores the server timeout on Upgrade connections and
+// leaves client writes unbounded. An earlier explicit deadline wins.
 func (c *Conn) SetWriteDeadline(t time.Time) error {
 	var nanos int64
 	if !t.IsZero() {
@@ -212,10 +213,17 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 }
 
 func (c *Conn) deadline() time.Time {
+	var d time.Time
 	if nanos := c.writeDeadline.Load(); nanos != 0 {
-		return time.Unix(0, nanos)
+		d = time.Unix(0, nanos)
 	}
-	return time.Time{}
+	if c.upgraded() {
+		limit := time.Now().Add(c.controlTimeout)
+		if d.IsZero() || limit.Before(d) {
+			return limit
+		}
+	}
+	return d
 }
 
 // Close closes the network connection without a closing handshake. Use
@@ -232,11 +240,16 @@ func (c *Conn) Close() error {
 	return err
 }
 
+func (c *Conn) upgraded() bool { return !c.client && c.autoReply }
+
 // WriteMessage sends one message as a single frame. It does not check that
 // a text message is valid UTF-8.
 func (c *Conn) WriteMessage(kind MessageType, data []byte) error {
 	if kind != Text && kind != Binary {
 		return fmt.Errorf("websocket: invalid message type %d", kind)
+	}
+	if c.upgraded() && int64(len(data)) > c.limit {
+		return errMessageTooBig
 	}
 	return c.writeFrame(byte(kind), data, c.deadline())
 }
@@ -252,6 +265,13 @@ func (c *Conn) WriteMessage(kind MessageType, data []byte) error {
 func (c *Conn) WriteMessages(kind MessageType, messages [][]byte) error {
 	if kind != Text && kind != Binary {
 		return fmt.Errorf("websocket: invalid message type %d", kind)
+	}
+	if c.upgraded() {
+		for _, m := range messages {
+			if int64(len(m)) > c.limit {
+				return errMessageTooBig
+			}
+		}
 	}
 	if len(messages) == 0 {
 		return nil
@@ -322,6 +342,10 @@ func (c *Conn) withWriteLock(closing bool, deadline time.Time, write func() erro
 	if err := c.lock(deadline); err != nil {
 		return err
 	}
+	return c.writeAndUnlock(closing, deadline, write)
+}
+
+func (c *Conn) writeAndUnlock(closing bool, deadline time.Time, write func() error) error {
 	defer func() { <-c.wlock }()
 	switch {
 	case c.writeErr != nil:
@@ -716,7 +740,15 @@ func (c *Conn) answerPing(payload []byte) error {
 	if c.onPing != nil && !c.onPing(payload) {
 		return nil
 	}
-	err := c.writeFrame(opPong, payload, time.Now().Add(c.controlTimeout))
+	deadline := time.Now().Add(c.controlTimeout)
+	if err := c.lock(deadline); err != nil {
+		// A busy writer sent no bytes. Skip this pong, preserving the reader.
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return nil
+		}
+		return err
+	}
+	err := c.writeAndUnlock(false, deadline, func() error { return c.writeLocked(opPong, payload) })
 	if errors.Is(err, errCloseSent) {
 		return nil
 	}

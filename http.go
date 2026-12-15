@@ -293,7 +293,7 @@ func Chain(h http.Handler, middleware ...Middleware) http.Handler {
 }
 
 // Recover logs a handler panic with its stack and writes a 500 problem if the
-// response has not started. It re-panics http.ErrAbortHandler. A nil logger
+// response has not started. It aborts partial responses and re-panics http.ErrAbortHandler. A nil logger
 // uses slog.Default.
 func Recover(logger *slog.Logger) Middleware {
 	return func(h http.Handler) http.Handler {
@@ -309,9 +309,10 @@ func Recover(logger *slog.Logger) Middleware {
 				}
 				log.LogAttrs(r.Context(), slog.LevelError, "http handler panic",
 					slog.String("method", r.Method), slog.String("path", r.URL.Path), slog.Any("panic", p))
-				if !response.started {
-					WriteError(response, r, requestStatus(http.StatusInternalServerError))
+				if response.started {
+					panic(http.ErrAbortHandler)
 				}
+				WriteError(response, r, requestStatus(http.StatusInternalServerError))
 			}
 		})
 	}

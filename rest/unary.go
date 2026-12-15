@@ -151,6 +151,7 @@ func (rt *httpRoute) encode(msg proto.Message) (contentType string, data []byte,
 // writeResponse writes a complete response.
 func (rt *httpRoute) writeResponse(g *Gateway, w http.ResponseWriter, r *http.Request, msg proto.Message) {
 	contentType, data, err := rt.encode(msg)
+	defer boundWrite(w)()
 	switch {
 	case err != nil:
 		g.WriteError(w, r, status.Error(codes.Internal, "could not encode response"))
@@ -239,6 +240,15 @@ func unaryContext(r *http.Request, timeout time.Duration) (context.Context, cont
 	return ctx, cancel, nil
 }
 
+// boundWrite limits one complete response without timing the RPC itself.
+func boundWrite(w http.ResponseWriter) func() {
+	rc := http.NewResponseController(w)
+	if rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout)) != nil {
+		return func() {}
+	}
+	return func() { _ = rc.Flush(); _ = rc.SetWriteDeadline(time.Time{}) }
+}
+
 // interruptBody makes a blocked read of the request body fail once ctx is
 // done, since reads do not watch the context, so a client that stalls its
 // upload cannot outlast the call's deadline. The returned function stops
@@ -247,9 +257,16 @@ func unaryContext(r *http.Request, timeout time.Duration) (context.Context, cont
 // was set meanwhile, it keeps the connection from being reused.
 func interruptBody(ctx context.Context, w http.ResponseWriter, r *http.Request) func() {
 	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(30 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = rc.SetReadDeadline(deadline)
 	stop := context.AfterFunc(ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
 	return func() {
-		if !stop() && r.ProtoMajor == 1 {
+		if stop() && time.Now().Before(deadline) {
+			_ = rc.SetReadDeadline(time.Time{})
+		} else if r.ProtoMajor == 1 {
 			w.Header().Set("Connection", "close")
 		}
 	}

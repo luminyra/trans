@@ -236,6 +236,7 @@ func (s *Server) keepAlive(conn *Conn, interval time.Duration) {
 			return
 		case <-ticker.C:
 			if err := conn.writeFrame(opPing, nil, time.Now().Add(s.writeTimeout())); err != nil {
+				_ = conn.Close()
 				return
 			}
 		}
