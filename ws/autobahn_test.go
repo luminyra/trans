@@ -21,7 +21,7 @@ import (
 // The Autobahn suite checks RFC 6455 conformance. Run it with
 // `make autobahn`, which needs Docker. Compression (12.*, 13.*) is not
 // implemented and is excluded.
-const autobahnImage = "crossbario/autobahn-testsuite:25.10.1"
+const autobahnImage = "crossbario/autobahn-testsuite:25.10.1@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074"
 
 var autobahnExcluded = []string{"12.*", "13.*"}
 
