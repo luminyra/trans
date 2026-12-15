@@ -8,6 +8,12 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [proto 0.3.3] - 2026-12-15
+
+Released as `proto/v0.3.3`.
+
+- Update generated service documentation and the REST dependency.
+
 ## [rest 0.4.0] - 2026-12-15
 
 Released as `rest/v0.4.0`.
