@@ -8,7 +8,7 @@ require (
 	github.com/luminyra/errs v0.2.0
 	github.com/luminyra/resil v0.6.1
 	github.com/luminyra/seal v0.5.0
-	github.com/luminyra/trans v0.5.0
+	github.com/luminyra/trans v0.6.0
 	github.com/luminyra/veto v0.3.1
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972
 	google.golang.org/grpc v1.85.0

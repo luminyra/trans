@@ -8,6 +8,12 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rpc 0.5.1, ws 0.5.0] - 2026-12-15
+
+Released as `rpc/v0.5.1`, `ws/v0.5.0`.
+
+- Update RPC error classification, limit WebSocket I/O and preserve open circuit state.
+
 ## [0.6.0] - 2026-12-15
 
 Released as `v0.6.0`.
