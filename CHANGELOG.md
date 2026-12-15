@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
+Released as `v0.6.0`.
+
 - rest uses the call deadline for single-body reads and complete responses. BodyReadTimeout and ResponseWriteTimeout set fallbacks of 30s and 10s. Server timeouts remain in force.
 
 - Configure retained host count with ClientBreakerWithLimit. ClientBreaker still remembers 1024 hosts and preserves open, half-open and active circuits.
