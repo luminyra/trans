@@ -21,14 +21,14 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
 	github.com/luminyra/coll v0.1.2 // indirect
-	github.com/luminyra/conc v0.3.0 // indirect
+	github.com/luminyra/conc v0.4.0 // indirect
 	github.com/luminyra/disc v0.3.0 // indirect
 	github.com/luminyra/errs v0.2.0 // indirect
 	github.com/luminyra/fp v0.3.0 // indirect
 	github.com/luminyra/obs v0.1.2 // indirect
-	github.com/luminyra/resil v0.5.0 // indirect
+	github.com/luminyra/resil v0.6.1 // indirect
 	github.com/luminyra/trans v0.5.0 // indirect
-	github.com/luminyra/veto v0.3.0 // indirect
+	github.com/luminyra/veto v0.3.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
