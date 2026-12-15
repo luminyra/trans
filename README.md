@@ -1,4 +1,4 @@
-<img align="right" src="https://images.luminyra.dev/luminyra/github/trans/logo.webp?v=1" alt="A four-way splitter with a brass turntable at its center." width="96" height="96">
+<img align="right" src="https://images.luminyra.dev/luminyra/github/trans/logo-v5.webp" alt="A junction box with three distinct sockets and an amber cable." width="96" height="96">
 
 # trans
 
