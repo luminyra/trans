@@ -8,6 +8,12 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.4.0] - 2026-12-15
+
+Released as `rest/v0.4.0`.
+
+- Use REST call deadlines and configurable body and response timeouts. Preserve server deadlines.
+
 ## [rpc 0.5.1, ws 0.5.0] - 2026-12-15
 
 Released as `rpc/v0.5.1`, `ws/v0.5.0`.
