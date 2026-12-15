@@ -151,10 +151,12 @@ func (rt *httpRoute) encode(msg proto.Message) (contentType string, data []byte,
 // writeResponse writes a complete response.
 func (rt *httpRoute) writeResponse(g *Gateway, w http.ResponseWriter, r *http.Request, msg proto.Message) {
 	contentType, data, err := rt.encode(msg)
-	defer boundWrite(w)()
-	switch {
-	case err != nil:
+	if err != nil {
 		g.WriteError(w, r, status.Error(codes.Internal, "could not encode response"))
+		return
+	}
+	defer g.boundWrite(w, r)()
+	switch {
 	case rt.rawResponse:
 		startRaw(w, contentType)
 		_, _ = w.Write(data)
@@ -198,8 +200,9 @@ func unaryBinding(pattern string, opts []HTTPOption, request, response protorefl
 				return
 			}
 			defer cancel()
+			r = r.WithContext(ctx)
 			req := newRequest()
-			stop := interruptBody(ctx, w, r)
+			stop := g.interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
 			if err != nil {
@@ -240,32 +243,64 @@ func unaryContext(r *http.Request, timeout time.Duration) (context.Context, cont
 	return ctx, cancel, nil
 }
 
-// boundWrite limits one complete response without timing the RPC itself.
-func boundWrite(w http.ResponseWriter) func() {
+// boundWrite belongs to the layer that actually writes the response. When
+// net/http owns the deadline we can interrupt a stalled write at expiry,
+// but setting an absolute deadline up front could extend the server's.
+func (g *Gateway) boundWrite(w http.ResponseWriter, r *http.Request) func() {
+	timeout := 10 * time.Second
+	if g != nil && g.opts.ResponseWriteTimeout > 0 {
+		timeout = g.opts.ResponseWriteTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	rc := http.NewResponseController(w)
-	if rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout)) != nil {
+	if r != nil {
+		if d, ok := r.Context().Deadline(); ok && d.After(time.Now()) {
+			deadline = d
+		}
+		if srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server); srv != nil && srv.WriteTimeout > 0 {
+			done := make(chan struct{})
+			timer := time.AfterFunc(time.Until(deadline), func() { defer close(done); _ = rc.SetWriteDeadline(time.Now()) })
+			return func() {
+				_ = rc.Flush()
+				if !timer.Stop() {
+					<-done
+				}
+			}
+		}
+	}
+	if rc.SetWriteDeadline(deadline) != nil {
 		return func() {}
 	}
 	return func() { _ = rc.Flush(); _ = rc.SetWriteDeadline(time.Time{}) }
 }
 
-// interruptBody makes a blocked read of the request body fail once ctx is
-// done, since reads do not watch the context, so a client that stalls its
-// upload cannot outlast the call's deadline. The returned function stops
-// watching. It does nothing when w cannot set a read deadline.
-// Call the returned function once the body has been read: if the deadline
-// was set meanwhile, it keeps the connection from being reused.
-func interruptBody(ctx context.Context, w http.ResponseWriter, r *http.Request) func() {
+// interruptBody interrupts blocked body reads even on cancellation. Only
+// clear a live deadline that this call installed on an unbounded server.
+func (g *Gateway) interruptBody(ctx context.Context, w http.ResponseWriter, r *http.Request) func() {
 	rc := http.NewResponseController(w)
-	deadline := time.Now().Add(30 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		timeout := g.opts.BodyReadTimeout
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
+		deadline = time.Now().Add(timeout)
 	}
-	_ = rc.SetReadDeadline(deadline)
-	stop := context.AfterFunc(ctx, func() { _ = rc.SetReadDeadline(time.Now()) })
+	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
+	owns := (srv == nil || srv.ReadTimeout <= 0) && rc.SetReadDeadline(deadline) == nil
+	watch, cancel := context.WithDeadline(ctx, deadline)
+	done := make(chan struct{})
+	stop := context.AfterFunc(watch, func() { defer close(done); _ = rc.SetReadDeadline(time.Now()) })
 	return func() {
-		if stop() && time.Now().Before(deadline) {
-			_ = rc.SetReadDeadline(time.Time{})
+		stopped := stop()
+		cancel()
+		if !stopped {
+			<-done
+		}
+		if stopped && time.Now().Before(deadline) {
+			if owns {
+				_ = rc.SetReadDeadline(time.Time{})
+			}
 		} else if r.ProtoMajor == 1 {
 			w.Header().Set("Connection", "close")
 		}

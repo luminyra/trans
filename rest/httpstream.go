@@ -70,7 +70,7 @@ func serverStreamBinding(pattern string, opts []HTTPOption, request, response pr
 			ctx, stopped := g.untilShutdown(ctx)
 			defer stopped()
 			req := newRequest()
-			stop := interruptBody(ctx, w, r)
+			stop := g.interruptBody(ctx, w, r)
 			err = bindRequest(req, r, params, rt.rule)
 			stop()
 			if err != nil {

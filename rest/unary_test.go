@@ -168,14 +168,17 @@ func TestUnaryPattern(t *testing.T) {
 
 type timedRecorder struct {
 	*httptest.ResponseRecorder
-	read, write bool
+	read, write   bool
+	reads, writes []time.Time
 }
 
 func (w *timedRecorder) SetReadDeadline(d time.Time) error {
+	w.reads = append(w.reads, d)
 	w.read = w.read || !d.IsZero()
 	return nil
 }
 func (w *timedRecorder) SetWriteDeadline(d time.Time) error {
+	w.writes = append(w.writes, d)
 	w.write = w.write || !d.IsZero()
 	return nil
 }
@@ -190,5 +193,48 @@ func TestDefaultBodyDeadlines(t *testing.T) {
 	gw.ServeHTTP(w, r)
 	if !w.read || !w.write || w.Code != 200 {
 		t.Errorf("deadlines %+v code %d", w, w.Code)
+	}
+}
+
+func TestBodyAndResponseDeadlineOwnership(t *testing.T) {
+	call := func(_ context.Context, in *wrapperspb.StringValue, _ ...g.CallOption) (*wrapperspb.StringValue, error) {
+		return in, nil
+	}
+	for _, tc := range []struct {
+		name               string
+		unary, read, write time.Duration
+		server             bool
+	}{
+		{"configured", 0, time.Minute, 2 * time.Minute, false},
+		{"call", 3 * time.Minute, 3 * time.Minute, 3 * time.Minute, false},
+		{"server", 3 * time.Minute, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := gatewayWithBindings(t, Options{UnaryTimeout: tc.unary, BodyReadTimeout: time.Minute, ResponseWriteTimeout: 2 * time.Minute}, Unary("POST /timed", call, Body("*")))
+			r := httptest.NewRequest("POST", "/timed", strings.NewReader("\"hi\""))
+			r.Header.Set("Content-Type", "application/json")
+			if tc.server {
+				r = r.WithContext(context.WithValue(r.Context(), http.ServerContextKey, &http.Server{ReadTimeout: time.Second, WriteTimeout: time.Second}))
+			}
+			w := &timedRecorder{ResponseRecorder: httptest.NewRecorder()}
+			start := time.Now()
+			gw.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Fatal(w.Code)
+			}
+			check := func(ds []time.Time, want time.Duration) {
+				if tc.server {
+					if len(ds) > 0 {
+						t.Fatal(ds)
+					}
+					return
+				}
+				if len(ds) != 2 || !ds[1].IsZero() || ds[0].Before(start.Add(want)) || ds[0].After(time.Now().Add(want)) {
+					t.Fatal(ds, want)
+				}
+			}
+			check(w.reads, tc.read)
+			check(w.writes, tc.write)
+		})
 	}
 }

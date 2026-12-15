@@ -305,6 +305,16 @@ func (e *retryInterrupted) Unwrap() []error {
 // returns it answers 503. Up to 1024 hosts are remembered in insertion order; use one per set of dependencies. ClientBreaker panics if cfg is
 // invalid.
 func ClientBreaker(cfg resil.BreakerConfig) ClientMiddleware {
+	return ClientBreakerWithLimit(cfg, 1024)
+}
+
+// ClientBreakerWithLimit is ClientBreaker with a positive bound on retained hosts.
+// Only idle closed circuits can be replaced. If none is available, the new
+// host is served without retaining its circuit.
+func ClientBreakerWithLimit(cfg resil.BreakerConfig, limit int) ClientMiddleware {
+	if limit <= 0 {
+		panic("trans: invalid breaker host limit")
+	}
 	if cfg.IsFailure == nil {
 		cfg.IsFailure = func(err error) bool {
 			if status, ok := err.(statusError); ok {
@@ -317,28 +327,66 @@ func ClientBreaker(cfg resil.BreakerConfig) ClientMiddleware {
 		panic("trans: " + err.Error())
 	}
 	var mu sync.Mutex
-	breakers := make(map[string]*resil.Breaker)
-	var hosts [1024]string
-	nextHost := 0
-	lookup := func(host string) *resil.Breaker {
+	type circuit struct {
+		*resil.Breaker
+		active     int
+		generation uint64
+	}
+	breakers := make(map[string]*circuit)
+	hosts := make([]string, limit)
+	cursor := 0
+	lookup := func(host string) *circuit {
 		mu.Lock()
 		defer mu.Unlock()
-		b := breakers[host]
-		if b == nil {
-			b, _ = resil.NewBreaker(cfg) // cfg is valid
-			if len(breakers) == len(hosts) {
-				delete(breakers, hosts[nextHost])
-			}
-			hosts[nextHost] = host
-			nextHost = (nextHost + 1) % len(hosts)
-			breakers[host] = b
+		if c := breakers[host]; c != nil {
+			c.active++
+			c.generation++
+			return c
 		}
-		return b
+		b, _ := resil.NewBreaker(cfg)
+		c := &circuit{Breaker: b, active: 1}
+		slot := len(breakers)
+		if slot == limit {
+			for range limit {
+				i := cursor
+				cursor = (cursor + 1) % limit
+				victim := hosts[i]
+				old := breakers[victim]
+				if old.active != 0 {
+					continue
+				}
+				generation := old.generation
+				// State may fire a user callback when the cooldown expires.
+				closed := func() bool {
+					mu.Unlock()
+					defer mu.Lock()
+					return old.State() == resil.Closed
+				}()
+				if existing := breakers[host]; existing != nil {
+					existing.active++
+					existing.generation++
+					return existing
+				}
+				if closed && old == breakers[victim] && generation == old.generation {
+					delete(breakers, victim)
+					slot = i
+					break
+				}
+			}
+			if slot == limit {
+				return c
+			}
+		}
+		hosts[slot] = host
+		breakers[host] = c
+		return c
 	}
 	return func(next http.RoundTripper) http.RoundTripper {
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			var resp *http.Response
-			err := lookup(req.URL.Host).Do(req.Context(), func(context.Context) error {
+			c := lookup(req.URL.Host)
+			defer func() { mu.Lock(); c.active--; mu.Unlock() }()
+			err := c.Do(req.Context(), func(context.Context) error {
 				var err error
 				resp, err = next.RoundTrip(req)
 				if err != nil || resp.StatusCode < 400 {

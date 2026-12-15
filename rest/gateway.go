@@ -75,6 +75,10 @@ type Options struct {
 	// expires at once. Zero leaves calls bounded by the browser connection
 	// and any Grpc-Timeout header.
 	UnaryTimeout time.Duration
+	// BodyReadTimeout bounds single-body reads without a call deadline. Defaults to 30s.
+	BodyReadTimeout time.Duration
+	// ResponseWriteTimeout bounds complete responses without a live call deadline. Defaults to 10s.
+	ResponseWriteTimeout time.Duration
 	// CrossOrigin rejects cross-origin browser requests with unsafe methods,
 	// such as a form POST from another site, with HTTP 403 before they are
 	// routed. Nil uses the zero http.CrossOriginProtection, which trusts no

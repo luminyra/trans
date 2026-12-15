@@ -124,7 +124,7 @@ func (g *Gateway) serveGRPCWeb(w http.ResponseWriter, r *http.Request) {
 	ctx, stopped := g.untilShutdown(ctx)
 	defer stopped()
 
-	stop := interruptBody(ctx, w, r)
+	stop := g.interruptBody(ctx, w, r)
 	messages, err := readWebRequest(w, r, text, g.opts.maxRequestBytes())
 	stop()
 	if err != nil {
