@@ -8,6 +8,22 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.5.0] - 2026-12-16
+
+Released as `rest/v0.5.0`.
+
+### Added
+
+- rest: `ServerOptions.GRPCTLS` serves the gRPC listener with TLS, such as mutual TLS from a `seal/workload` identity.
+
+## [rpc 0.6.0] - 2026-12-16
+
+Released as `rpc/v0.6.0`.
+
+### Added
+
+- rpc: `mw.Workload` passes the verified TLS state and the `service-authorization` metadata of each call to a function, such as a `seal/workload` identity's `Authenticate`, to learn the calling service.
+
 ## [proto 0.3.3] - 2026-12-15
 
 Released as `proto/v0.3.3`.

@@ -17,6 +17,8 @@ import (
 	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/rpc/mw"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/stats"
 )
 
@@ -97,6 +99,10 @@ type ServerOptions struct {
 	// http.DefaultMaxHeaderBytes, 1 MiB.
 	MaxHeaderBytes int
 
+	// GRPCTLS makes the gRPC listener serve TLS, such as mutual TLS with a
+	// github.com/luminyra/seal/workload Identity's ServerTLS. Nil serves
+	// plain gRPC. Calls through the gateway stay in process.
+	GRPCTLS *tls.Config
 	// TLSConfig makes the HTTP listener serve TLS. It needs Certificates,
 	// GetCertificate or GetConfigForClient; GetCertificate replaces
 	// certificates without a restart. The server adds "h2" and "http/1.1"
@@ -147,7 +153,7 @@ func NewServer(opts ServerOptions) *Server {
 	endpoint := rpc.NewEndpoint(opts.GRPCAddr, rpc.Options{
 		UnaryInterceptors: unary, StreamInterceptors: streams, StatsHandlers: slices.Clone(ins.StatsHandlers),
 		Logger: opts.Logger, Translator: opts.Translator,
-	})
+	}, grpcCredentials(opts.GRPCTLS)...)
 	gwOpts := opts.Gateway
 	gwOpts.Propagate, gwOpts.Route = ins.Propagate, ins.Route
 	s := &Server{gateway: Mount(endpoint, gwOpts), endpoint: endpoint, httpAddr: opts.HTTPAddr, httpDone: make(chan struct{})}
@@ -312,4 +318,12 @@ func (s *Server) HTTPAddr() net.Addr {
 		return nil
 	}
 	return s.listener.Addr()
+}
+
+// grpcCredentials returns the server option that serves TLS with cfg, if any.
+func grpcCredentials(cfg *tls.Config) []grpc.ServerOption {
+	if cfg == nil {
+		return nil
+	}
+	return []grpc.ServerOption{grpc.Creds(credentials.NewTLS(cfg))}
 }

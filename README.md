@@ -379,6 +379,16 @@ server := rest.NewServer(rest.ServerOptions{
 })
 ```
 
+`GRPCTLS` does the same for the gRPC listener; calls through the gateway stay in process. With a `seal/workload` identity, both listeners serve mutual TLS and the caller's certificate names its service:
+
+```go
+server := rest.NewServer(rest.ServerOptions{
+	GRPCAddr: ":9090", HTTPAddr: ":8443",
+	GRPCTLS: id.ServerTLS(), TLSConfig: id.ServerTLS(),
+	Middleware: []mw.Server{mw.Workload(id.Authenticate)},
+})
+```
+
 Behind a load balancer that speaks HTTP/2 without TLS, add `UnencryptedHTTP2` to `Protocols`:
 
 ```go
@@ -832,6 +842,8 @@ no scopes for `{}`, so the check must also reject an anonymous caller. Omission 
 are public. Tenant identity comes from the verified token's `tid` claim.
 
 `mw.Authenticate` skips public methods and turns a failure into `Unauthenticated`, or `PermissionDenied` for an error with a `Forbidden() bool` method. When the credential could not be checked, such as `seal.ErrKeysUnavailable` or another error whose `HTTPStatus()` is 5xx, it returns `Unavailable`, so clients retry instead of signing out. The status message is generic; the returned error wraps your function's error, so `mw.Log` placed before `mw.Authenticate` records the cause. `mw.Limit`, `mw.LimitKeyed`, `mw.Bulkhead` and `mw.Deadline` leave the gRPC health methods alone, so probes succeed under load. When public methods must still know their caller, such as a sign-up method that limits requests per client, use `mw.Identify` instead: it calls your function on every method, with `""` when the request has no credential, and returns your function's errors unchanged. Keep `mw.Authorize` after it to enforce the declared access.
+
+`mw.Workload` learns which service makes a call, apart from the user in `authorization`: it passes your function the TLS state the server verified, `nil` without TLS, and the `service-authorization` metadata, a service token, so pass the `Authenticate` method of a `seal/workload` identity. Its errors map to statuses as with `mw.Authenticate`.
 
 ```go
 unary, stream := mw.ServerChain(mw.Recover(logger),
