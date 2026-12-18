@@ -6,8 +6,8 @@ require (
 	github.com/luminyra/coll v0.1.2
 	github.com/luminyra/errs v0.2.0
 	github.com/luminyra/resil v0.6.1
-	github.com/luminyra/trans v0.6.0
-	github.com/luminyra/trans/rpc v0.6.0
+	github.com/luminyra/trans v0.7.0
+	github.com/luminyra/trans/rpc v0.7.0
 	github.com/luminyra/trans/sse v0.3.0
 	github.com/luminyra/veto v0.3.1
 	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006

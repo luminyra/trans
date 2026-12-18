@@ -9,10 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
-	"github.com/luminyra/trans/rpc"
+	"github.com/luminyra/trans/rpc/inproc"
 	"github.com/luminyra/trans/sse"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -152,226 +151,20 @@ func localEcho(t *testing.T, opts Options) (*Gateway, *echo) {
 	return g, impl
 }
 
-func TestLocalUnary(t *testing.T) {
-	var order []string
-	trace := func(name string) grpc.UnaryServerInterceptor {
-		return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-			order = append(order, name+":"+info.FullMethod)
-			return handler(ctx, req)
-		}
-	}
-	g, _ := localEcho(t, Options{RPC: rpc.Options{UnaryInterceptors: []grpc.UnaryServerInterceptor{trace("a"), trace("b")}}})
-	conn := g.Conn()
-	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(t.Context(), "x-tenant", "shop"), time.Minute)
-	defer cancel()
-
-	in, out := wrapperspb.String("context"), new(wrapperspb.StringValue)
-	var header, trailer metadata.MD
-	var p peer.Peer
-	if err := conn.Invoke(ctx, "/test.Echo/Unary", in, out, grpc.Header(&header), grpc.Trailer(&trailer), grpc.Peer(&p)); err != nil {
-		t.Fatal(err)
-	}
-	if out.Value != "shop|inprocess|deadline" || in.Value != "context" || header.Get("h")[0] != "1" || trailer.Get("t")[0] != "2" || p.Addr.Network() != "inprocess" {
-		t.Fatalf("reply %q, request %q, header %v, trailer %v, peer %v", out.Value, in.Value, header, trailer, p.Addr)
-	}
-	if strings.Join(order, " ") != "a:/test.Echo/Unary b:/test.Echo/Unary" {
-		t.Fatalf("interceptor order %v", order)
-	}
-
-	// A call the gateway makes for an HTTP request has the client as its
-	// peer; the handler's own in-process calls do not.
+// The gateway calls a service with the HTTP client as the peer, when the
+// request's RemoteAddr is an IP address and port.
+func TestLocalCallerPeer(t *testing.T) {
+	g, _ := localEcho(t, Options{})
 	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "192.0.2.1:4242"
-	viaGateway := serverContext(withClientAddr(t.Context(), r), &localTransport{})
-	if p, _ := peer.FromContext(viaGateway); p.Addr.String() != "192.0.2.1:4242" || p.Addr.Network() != "tcp" {
-		t.Fatalf("gateway call peer %v", p.Addr)
-	}
-	if p, _ := peer.FromContext(serverContext(viaGateway, &localTransport{})); p.Addr.Network() != "inprocess" {
-		t.Fatalf("nested call peer %v", p.Addr)
-	}
-	r.RemoteAddr = "pipe"
-	if p, _ := peer.FromContext(serverContext(withClientAddr(t.Context(), r), &localTransport{})); p.Addr.Network() != "inprocess" {
-		t.Fatalf("peer for an unparseable RemoteAddr: %v", p.Addr)
-	}
-
-	for _, tc := range []struct {
-		method, value string
-		code          codes.Code
-		message       string
-		public        bool
-	}{
-		{"/test.Echo/Unary", "fail", codes.NotFound, "no such echo", true},
-		{"/test.Echo/Unary", "private", codes.Internal, "Internal Server Error", true},
-		{"/test.Echo/Unary", "nil", codes.Internal, "grpc: handler returned a nil response", false},
-		{"/test.Echo/Missing", "", codes.Unimplemented, "unknown method /test.Echo/Missing", false},
-		{"/test.Echo/Bidi", "", codes.Unimplemented, "unknown method /test.Echo/Bidi", false},
-	} {
-		var trailer metadata.MD
-		err := conn.Invoke(t.Context(), tc.method, wrapperspb.String(tc.value), new(wrapperspb.StringValue), grpc.Trailer(&trailer))
-		st := status.Convert(err)
-		if st.Code() != tc.code || st.Message() != tc.message || (len(trailer.Get(publicStatusKey)) > 0) != tc.public {
-			t.Errorf("%s %q: %v, trailer %v", tc.method, tc.value, err, trailer)
+	for remote, want := range map[string]string{"192.0.2.1:4242": "|192.0.2.1:4242|", "pipe": "|inprocess|"} {
+		r.RemoteAddr = remote
+		out := new(wrapperspb.StringValue)
+		if err := g.Conn().Invoke(withClientAddr(t.Context(), r), "/test.Echo/Unary", wrapperspb.String("context"), out); err != nil || out.Value != want {
+			t.Errorf("RemoteAddr %q: peer %q, %v", remote, out.Value, err)
 		}
 	}
-}
-
-func TestLocalUnaryDeadlineReturnsBeforeHandler(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		finished := make(chan struct{})
-		slow := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
-			defer close(finished)
-			time.Sleep(time.Second)
-			_ = grpc.SetHeader(ctx, metadata.Pairs("late", "header"))
-			_ = grpc.SetTrailer(ctx, metadata.Pairs("late", "trailer"))
-			return req, nil
-		}
-		g, _ := localEcho(t, Options{RPC: rpc.Options{UnaryInterceptors: []grpc.UnaryServerInterceptor{slow}}})
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
-		defer cancel()
-		in, out := wrapperspb.String("request"), wrapperspb.String("unchanged")
-		var header, trailer metadata.MD
-		err := g.Conn().Invoke(ctx, "/test.Echo/Unary", in, out, grpc.Header(&header), grpc.Trailer(&trailer))
-		if status.Code(err) != codes.DeadlineExceeded || time.Since(start) != time.Millisecond {
-			t.Fatalf("Invoke returned %v after %s", err, time.Since(start))
-		}
-		in.Value = "reused"
-		<-finished
-		synctest.Wait()
-		if out.Value != "unchanged" || len(header) != 0 || len(trailer) != 0 {
-			t.Fatalf("late response %v, header %v, trailer %v", out, header, trailer)
-		}
-	})
-}
-
-func TestLocalUnaryCanceledBeforeDecode(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		decoded := make(chan string, 1)
-		delayed := func(_ any, _ context.Context, decode func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
-			cancel()
-			time.Sleep(time.Second)
-			in := new(wrapperspb.StringValue)
-			if err := decode(in); err != nil {
-				return nil, err
-			}
-			decoded <- in.Value
-			return in, nil
-		}
-		c := newLocalConn(rpc.Options{})
-		c.add(&grpc.ServiceDesc{
-			ServiceName: "test.Delayed",
-			Methods:     []grpc.MethodDesc{{MethodName: "Read", Handler: delayed}},
-		}, nil)
-		in := wrapperspb.String("original")
-		start := time.Now()
-		err := c.Invoke(ctx, "/test.Delayed/Read", in, new(wrapperspb.StringValue))
-		if status.Code(err) != codes.Canceled || time.Since(start) != 0 {
-			t.Fatalf("Invoke returned %v after %s", err, time.Since(start))
-		}
-		in.Value = "reused"
-		if got := <-decoded; got != "original" {
-			t.Fatalf("server decoded %q after the caller reused its request", got)
-		}
-		if err := c.Invoke(ctx, "/test.Delayed/Read", in, new(wrapperspb.StringValue)); status.Code(err) != codes.Canceled {
-			t.Fatalf("already canceled call returned %v", err)
-		}
-	})
-}
-
-func TestLocalStream(t *testing.T) {
-	g, impl := localEcho(t, Options{RPC: rpc.Options{StreamInterceptors: []grpc.StreamServerInterceptor{
-		func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-			if !info.IsClientStream || !info.IsServerStream || info.FullMethod != "/test.Echo/Bidi" {
-				t.Errorf("stream info %+v", info)
-			}
-			return handler(srv, ss)
-		},
-	}}})
-	open := func(ctx context.Context, opts ...grpc.CallOption) *grpc.GenericClientStream[wrapperspb.StringValue, wrapperspb.StringValue] {
-		stream, err := g.Conn().NewStream(ctx, &echoDesc.Streams[0], "/test.Echo/Bidi", opts...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &grpc.GenericClientStream[wrapperspb.StringValue, wrapperspb.StringValue]{ClientStream: stream}
-	}
-
-	t.Run("messages, half-close and metadata", func(t *testing.T) {
-		var trailerOpt metadata.MD
-		s := open(t.Context(), grpc.Trailer(&trailerOpt))
-		if s.Trailer() != nil {
-			t.Fatal("trailer before the stream ended")
-		}
-		if header, err := s.Header(); err != nil || header.Get("h")[0] != "stream" {
-			t.Fatalf("header %v, %v", header, err)
-		}
-		msg := wrapperspb.String("a")
-		if err := s.Send(msg); err != nil {
-			t.Fatal(err)
-		}
-		msg.Value = "changed after send" // The server already has its own copy.
-		if got, err := s.Recv(); err != nil || got.Value != "echo:a" {
-			t.Fatalf("recv %v, %v", got, err)
-		}
-		if err := s.CloseSend(); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := s.Recv(); err != nil || got.Value != "done" {
-			t.Fatalf("final message %v, %v", got, err)
-		}
-		if _, err := s.Recv(); !errors.Is(err, io.EOF) {
-			t.Fatalf("end of stream: %v", err)
-		}
-		if s.Trailer().Get("t")[0] != "stream" || trailerOpt.Get("t")[0] != "stream" {
-			t.Fatalf("trailer %v, option %v", s.Trailer(), trailerOpt)
-		}
-		if err := s.SendMsg(wrapperspb.String("late")); err == nil {
-			t.Fatal("send after CloseSend succeeded")
-		}
-	})
-
-	t.Run("server error", func(t *testing.T) {
-		s := open(t.Context())
-		if err := s.Send(wrapperspb.String("fail")); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.Recv(); status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "stream refused" {
-			t.Fatalf("recv %v", err)
-		}
-		if err := s.Send(wrapperspb.String("x")); !errors.Is(err, io.EOF) {
-			t.Fatalf("send after the server finished: %v", err)
-		}
-		if len(s.Trailer().Get(publicStatusKey)) == 0 {
-			t.Fatalf("filtered stream status was not marked: %v", s.Trailer())
-		}
-	})
-
-	t.Run("cancel", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		s := open(ctx)
-		if err := s.Send(wrapperspb.String("wait")); err != nil {
-			t.Fatal(err)
-		}
-		cancel()
-		select {
-		case <-impl.canceled:
-		case <-time.After(5 * time.Second):
-			t.Fatal("handler context was not canceled")
-		}
-		if _, err := s.Recv(); status.Code(err) != codes.Canceled {
-			t.Fatalf("recv after cancel: %v", err)
-		}
-		if err := s.Send(wrapperspb.String("x")); err == nil {
-			t.Fatal("send after cancel succeeded")
-		}
-		if _, err := s.Header(); status.Code(err) != codes.Canceled && err != nil {
-			t.Fatalf("header after cancel: %v", err)
-		}
-	})
-
-	if _, err := g.Conn().NewStream(t.Context(), &grpc.StreamDesc{}, "/test.Echo/Unary"); status.Code(err) != codes.Unimplemented {
-		t.Fatalf("unary method as stream: %v", err)
+	if _, ok := g.Conn().(*inproc.Conn); !ok {
+		t.Fatalf("Conn() = %T", g.Conn())
 	}
 }
 

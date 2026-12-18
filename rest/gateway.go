@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"slices"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"github.com/luminyra/coll"
 	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
+	"github.com/luminyra/trans/rpc/inproc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
@@ -192,7 +195,7 @@ func (g *Gateway) serviceConn(s Service) serviceConn {
 type Gateway struct {
 	server *grpc.Server // may be nil
 	conn   grpc.ClientConnInterface
-	local  *localConn // set when conn is nil
+	local  *inproc.Conn // set when conn is nil
 	opts   Options
 	err    error // an invalid option, reported by Register
 
@@ -246,7 +249,7 @@ func New(server *grpc.Server, opts Options) *Gateway {
 		g.conn = nil // a nil *grpc.ClientConn also means in-process
 	}
 	if g.conn == nil {
-		g.local = newLocalConn(opts.RPC)
+		g.local = inproc.NewConn(opts.RPC)
 	}
 	return g
 }
@@ -374,6 +377,30 @@ var defaultForwardKeys = []forwardKey{
 
 func (g *Gateway) outgoing(ctx context.Context, r *http.Request) context.Context {
 	return outgoingContext(ctx, r, g.forward, g.opts.Propagate)
+}
+
+// withClientAddr makes the HTTP client the peer of the in-process call that
+// the gateway makes for r, when RemoteAddr is an IP address and port.
+func withClientAddr(ctx context.Context, r *http.Request) context.Context {
+	addr, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return ctx
+	}
+	return inproc.WithCaller(ctx, net.TCPAddrFromAddrPort(addr))
+}
+
+// recordingRegistrar registers a service on the gRPC server, if any, and
+// on the in-process connection.
+type recordingRegistrar struct {
+	server *grpc.Server
+	local  *inproc.Conn
+}
+
+func (r recordingRegistrar) RegisterService(desc *grpc.ServiceDesc, impl any) {
+	if r.server != nil {
+		r.server.RegisterService(desc, impl)
+	}
+	r.local.RegisterService(desc, impl)
 }
 
 func outgoingContext(ctx context.Context, r *http.Request, keys []forwardKey, propagate func(context.Context, rpc.MetadataCarrier)) context.Context {

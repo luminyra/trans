@@ -26,6 +26,8 @@ Released as `v0.7.0`, `rpc/v0.7.0`, `sse/v0.3.1`, `ws/v0.5.1`.
 | `trans.Guard`, `trans.NewGuard`, `trans.GuardConfig` | `client.Guard`, `client.NewGuard`, `client.GuardConfig` |
 | `trans.ErrBlocked`, `trans.DefaultMaxRedirects` | `client.ErrBlocked`, `client.DefaultMaxRedirects` |
 
+- **Breaking:** `rest`: gateways call registered services through `rpc/inproc` instead of their own copy, so `rest` requires the `rpc` release that adds it. `rest.LocalAddr`, the peer address of in-process calls, is now `inproc.Addr`; the peer of a call the gateway makes for an HTTP request is still the client's address.
+
 ### Added
 
 - `rpc`: package `inproc` calls gRPC services registered in the same process, the in-process connection of `rest` gateways, which move to it once this `rpc` release is out. `inproc.NewConn` takes the `rpc.Options` whose interceptors and stats handlers calls run; the `Conn` is a `grpc.ClientConnInterface` for generated clients and a `grpc.ServiceRegistrar` for generated registration. Messages are copied, not serialized. `inproc.WithCaller` sets the peer address that a handler sees, such as an HTTP client's, and other calls report `inproc.Addr`.

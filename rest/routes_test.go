@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luminyra/trans/rpc"
+	"github.com/luminyra/trans/rpc/inproc"
 	"github.com/luminyra/trans/sse"
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -261,7 +262,7 @@ func TestGatewayConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	local := New(server, Options{})
-	if _, ok := local.Conn().(*localConn); !ok {
+	if _, ok := local.Conn().(*inproc.Conn); !ok {
 		t.Fatalf("gateway without a connection uses %T, want an in-process connection", local.Conn())
 	}
 	if err := local.Register(testService("jobs.InProcess", testRoute("GET", "/in-process"))); err != nil {
@@ -457,7 +458,7 @@ func TestNilGatewayConn(t *testing.T) {
 func TestNilClientConnIsLocal(t *testing.T) {
 	var conn *grpc.ClientConn
 	g := New(grpc.NewServer(), Options{Conn: conn})
-	if _, ok := g.Conn().(*localConn); !ok {
+	if _, ok := g.Conn().(*inproc.Conn); !ok {
 		t.Fatalf("Conn() = %T, want the in-process connection", g.Conn())
 	}
 }

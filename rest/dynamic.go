@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/luminyra/trans/rest/internal/fieldpath"
+	"github.com/luminyra/trans/rpc/inproc"
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -141,7 +142,7 @@ func dynamicService(desc protoreflect.ServiceDescriptor, conn grpc.ClientConnInt
 	if c, ok := conn.(*grpc.ClientConn); conn == nil || ok && c == nil {
 		return Service{}, fmt.Errorf("rest: %s requires a connection", desc.FullName())
 	}
-	if _, ok := conn.(*localConn); ok {
+	if _, ok := conn.(*inproc.Conn); ok {
 		return Service{}, fmt.Errorf("rest: %s cannot call the in-process connection with dynamic messages", desc.FullName())
 	}
 	s := Service{Name: string(desc.FullName()), conn: conn, methods: make(map[string]bool, desc.Methods().Len())}
