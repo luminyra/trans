@@ -8,6 +8,11 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `rest`: gateways call registered services through `rpc/inproc` instead of their own copy, so `rest` requires the `rpc` release that adds it. `rest.LocalAddr`, the peer address of in-process calls, is now `inproc.Addr`; the peer of a call the gateway makes for an HTTP request is still the client's address.
+- `proto`: requires `rpc` v0.7.0.
+
 ## [0.7.0, rpc 0.7.0, sse 0.3.1, ws 0.5.1] - 2026-12-18
 
 Released as `v0.7.0`, `rpc/v0.7.0`, `sse/v0.3.1`, `ws/v0.5.1`.
@@ -25,8 +30,6 @@ Released as `v0.7.0`, `rpc/v0.7.0`, `sse/v0.3.1`, `ws/v0.5.1`.
 | `trans.ClientBreaker`, `trans.ClientBreakerWithLimit` | `client.Breaker`, `client.BreakerWithLimit` |
 | `trans.Guard`, `trans.NewGuard`, `trans.GuardConfig` | `client.Guard`, `client.NewGuard`, `client.GuardConfig` |
 | `trans.ErrBlocked`, `trans.DefaultMaxRedirects` | `client.ErrBlocked`, `client.DefaultMaxRedirects` |
-
-- **Breaking:** `rest`: gateways call registered services through `rpc/inproc` instead of their own copy, so `rest` requires the `rpc` release that adds it. `rest.LocalAddr`, the peer address of in-process calls, is now `inproc.Addr`; the peer of a call the gateway makes for an HTTP request is still the client's address.
 
 ### Added
 

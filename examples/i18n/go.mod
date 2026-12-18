@@ -5,9 +5,9 @@ go 1.27
 require (
 	github.com/luminyra/errs v0.2.0
 	github.com/luminyra/glot v0.1.0
-	github.com/luminyra/trans v0.6.0
+	github.com/luminyra/trans v0.7.0
 	github.com/luminyra/trans/rest v0.5.0
-	github.com/luminyra/trans/rpc v0.6.0
+	github.com/luminyra/trans/rpc v0.7.0
 	google.golang.org/grpc v1.86.0
 )
 
