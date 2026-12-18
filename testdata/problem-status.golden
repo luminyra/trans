@@ -1,0 +1,200 @@
+{"title":"Bad Request","status":400,"detail":"Bad Request","code":"INVALID_ARGUMENT"}
+{"title":"Unauthorized","status":401,"detail":"Unauthorized","code":"UNAUTHENTICATED"}
+{"title":"Payment Required","status":402,"detail":"Payment Required","code":"INVALID_ARGUMENT"}
+{"title":"Forbidden","status":403,"detail":"Forbidden","code":"PERMISSION_DENIED"}
+{"title":"Not Found","status":404,"detail":"Not Found","code":"NOT_FOUND"}
+{"title":"Method Not Allowed","status":405,"detail":"Method Not Allowed","code":"UNIMPLEMENTED"}
+{"title":"Not Acceptable","status":406,"detail":"Not Acceptable","code":"INVALID_ARGUMENT"}
+{"title":"Proxy Authentication Required","status":407,"detail":"Proxy Authentication Required","code":"INVALID_ARGUMENT"}
+{"title":"Request Timeout","status":408,"detail":"Request Timeout","code":"INVALID_ARGUMENT"}
+{"title":"Conflict","status":409,"detail":"Conflict","code":"ABORTED"}
+{"title":"Gone","status":410,"detail":"Gone","code":"INVALID_ARGUMENT"}
+{"title":"Length Required","status":411,"detail":"Length Required","code":"INVALID_ARGUMENT"}
+{"title":"Precondition Failed","status":412,"detail":"Precondition Failed","code":"INVALID_ARGUMENT"}
+{"title":"Request Entity Too Large","status":413,"detail":"Request Entity Too Large","code":"RESOURCE_EXHAUSTED"}
+{"title":"Request URI Too Long","status":414,"detail":"Request URI Too Long","code":"INVALID_ARGUMENT"}
+{"title":"Unsupported Media Type","status":415,"detail":"Unsupported Media Type","code":"INVALID_ARGUMENT"}
+{"title":"Requested Range Not Satisfiable","status":416,"detail":"Requested Range Not Satisfiable","code":"INVALID_ARGUMENT"}
+{"title":"Expectation Failed","status":417,"detail":"Expectation Failed","code":"INVALID_ARGUMENT"}
+{"title":"I'm a teapot","status":418,"detail":"I'm a teapot","code":"INVALID_ARGUMENT"}
+{"title":"","status":419,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":420,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Misdirected Request","status":421,"detail":"Misdirected Request","code":"INVALID_ARGUMENT"}
+{"title":"Unprocessable Entity","status":422,"detail":"Unprocessable Entity","code":"INVALID_ARGUMENT"}
+{"title":"Locked","status":423,"detail":"Locked","code":"INVALID_ARGUMENT"}
+{"title":"Failed Dependency","status":424,"detail":"Failed Dependency","code":"INVALID_ARGUMENT"}
+{"title":"Too Early","status":425,"detail":"Too Early","code":"INVALID_ARGUMENT"}
+{"title":"Upgrade Required","status":426,"detail":"Upgrade Required","code":"INVALID_ARGUMENT"}
+{"title":"","status":427,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Precondition Required","status":428,"detail":"Precondition Required","code":"INVALID_ARGUMENT"}
+{"title":"Too Many Requests","status":429,"detail":"Too Many Requests","code":"RESOURCE_EXHAUSTED"}
+{"title":"","status":430,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Request Header Fields Too Large","status":431,"detail":"Request Header Fields Too Large","code":"INVALID_ARGUMENT"}
+{"title":"","status":432,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":433,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":434,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":435,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":436,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":437,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":438,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":439,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":440,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":441,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":442,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":443,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":444,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":445,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":446,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":447,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":448,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":449,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":450,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Unavailable For Legal Reasons","status":451,"detail":"Unavailable For Legal Reasons","code":"INVALID_ARGUMENT"}
+{"title":"","status":452,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":453,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":454,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":455,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":456,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":457,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":458,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":459,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":460,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":461,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":462,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":463,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":464,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":465,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":466,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":467,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":468,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":469,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":470,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":471,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":472,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":473,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":474,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":475,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":476,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":477,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":478,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":479,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":480,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":481,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":482,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":483,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":484,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":485,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":486,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":487,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":488,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":489,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":490,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":491,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":492,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":493,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":494,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":495,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":496,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":497,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"","status":498,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Client Closed Request","status":499,"detail":"","code":"INVALID_ARGUMENT"}
+{"title":"Internal Server Error","status":500,"detail":"Internal Server Error","code":"INTERNAL"}
+{"title":"Not Implemented","status":501,"detail":"Not Implemented","code":"UNIMPLEMENTED"}
+{"title":"Bad Gateway","status":502,"detail":"Bad Gateway","code":"INTERNAL"}
+{"title":"Service Unavailable","status":503,"detail":"Service Unavailable","code":"UNAVAILABLE"}
+{"title":"Gateway Timeout","status":504,"detail":"Gateway Timeout","code":"DEADLINE_EXCEEDED"}
+{"title":"HTTP Version Not Supported","status":505,"detail":"HTTP Version Not Supported","code":"INTERNAL"}
+{"title":"Variant Also Negotiates","status":506,"detail":"Variant Also Negotiates","code":"INTERNAL"}
+{"title":"Insufficient Storage","status":507,"detail":"Insufficient Storage","code":"INTERNAL"}
+{"title":"Loop Detected","status":508,"detail":"Loop Detected","code":"INTERNAL"}
+{"title":"","status":509,"detail":"","code":"INTERNAL"}
+{"title":"Not Extended","status":510,"detail":"Not Extended","code":"INTERNAL"}
+{"title":"Network Authentication Required","status":511,"detail":"Network Authentication Required","code":"INTERNAL"}
+{"title":"","status":512,"detail":"","code":"INTERNAL"}
+{"title":"","status":513,"detail":"","code":"INTERNAL"}
+{"title":"","status":514,"detail":"","code":"INTERNAL"}
+{"title":"","status":515,"detail":"","code":"INTERNAL"}
+{"title":"","status":516,"detail":"","code":"INTERNAL"}
+{"title":"","status":517,"detail":"","code":"INTERNAL"}
+{"title":"","status":518,"detail":"","code":"INTERNAL"}
+{"title":"","status":519,"detail":"","code":"INTERNAL"}
+{"title":"","status":520,"detail":"","code":"INTERNAL"}
+{"title":"","status":521,"detail":"","code":"INTERNAL"}
+{"title":"","status":522,"detail":"","code":"INTERNAL"}
+{"title":"","status":523,"detail":"","code":"INTERNAL"}
+{"title":"","status":524,"detail":"","code":"INTERNAL"}
+{"title":"","status":525,"detail":"","code":"INTERNAL"}
+{"title":"","status":526,"detail":"","code":"INTERNAL"}
+{"title":"","status":527,"detail":"","code":"INTERNAL"}
+{"title":"","status":528,"detail":"","code":"INTERNAL"}
+{"title":"","status":529,"detail":"","code":"INTERNAL"}
+{"title":"","status":530,"detail":"","code":"INTERNAL"}
+{"title":"","status":531,"detail":"","code":"INTERNAL"}
+{"title":"","status":532,"detail":"","code":"INTERNAL"}
+{"title":"","status":533,"detail":"","code":"INTERNAL"}
+{"title":"","status":534,"detail":"","code":"INTERNAL"}
+{"title":"","status":535,"detail":"","code":"INTERNAL"}
+{"title":"","status":536,"detail":"","code":"INTERNAL"}
+{"title":"","status":537,"detail":"","code":"INTERNAL"}
+{"title":"","status":538,"detail":"","code":"INTERNAL"}
+{"title":"","status":539,"detail":"","code":"INTERNAL"}
+{"title":"","status":540,"detail":"","code":"INTERNAL"}
+{"title":"","status":541,"detail":"","code":"INTERNAL"}
+{"title":"","status":542,"detail":"","code":"INTERNAL"}
+{"title":"","status":543,"detail":"","code":"INTERNAL"}
+{"title":"","status":544,"detail":"","code":"INTERNAL"}
+{"title":"","status":545,"detail":"","code":"INTERNAL"}
+{"title":"","status":546,"detail":"","code":"INTERNAL"}
+{"title":"","status":547,"detail":"","code":"INTERNAL"}
+{"title":"","status":548,"detail":"","code":"INTERNAL"}
+{"title":"","status":549,"detail":"","code":"INTERNAL"}
+{"title":"","status":550,"detail":"","code":"INTERNAL"}
+{"title":"","status":551,"detail":"","code":"INTERNAL"}
+{"title":"","status":552,"detail":"","code":"INTERNAL"}
+{"title":"","status":553,"detail":"","code":"INTERNAL"}
+{"title":"","status":554,"detail":"","code":"INTERNAL"}
+{"title":"","status":555,"detail":"","code":"INTERNAL"}
+{"title":"","status":556,"detail":"","code":"INTERNAL"}
+{"title":"","status":557,"detail":"","code":"INTERNAL"}
+{"title":"","status":558,"detail":"","code":"INTERNAL"}
+{"title":"","status":559,"detail":"","code":"INTERNAL"}
+{"title":"","status":560,"detail":"","code":"INTERNAL"}
+{"title":"","status":561,"detail":"","code":"INTERNAL"}
+{"title":"","status":562,"detail":"","code":"INTERNAL"}
+{"title":"","status":563,"detail":"","code":"INTERNAL"}
+{"title":"","status":564,"detail":"","code":"INTERNAL"}
+{"title":"","status":565,"detail":"","code":"INTERNAL"}
+{"title":"","status":566,"detail":"","code":"INTERNAL"}
+{"title":"","status":567,"detail":"","code":"INTERNAL"}
+{"title":"","status":568,"detail":"","code":"INTERNAL"}
+{"title":"","status":569,"detail":"","code":"INTERNAL"}
+{"title":"","status":570,"detail":"","code":"INTERNAL"}
+{"title":"","status":571,"detail":"","code":"INTERNAL"}
+{"title":"","status":572,"detail":"","code":"INTERNAL"}
+{"title":"","status":573,"detail":"","code":"INTERNAL"}
+{"title":"","status":574,"detail":"","code":"INTERNAL"}
+{"title":"","status":575,"detail":"","code":"INTERNAL"}
+{"title":"","status":576,"detail":"","code":"INTERNAL"}
+{"title":"","status":577,"detail":"","code":"INTERNAL"}
+{"title":"","status":578,"detail":"","code":"INTERNAL"}
+{"title":"","status":579,"detail":"","code":"INTERNAL"}
+{"title":"","status":580,"detail":"","code":"INTERNAL"}
+{"title":"","status":581,"detail":"","code":"INTERNAL"}
+{"title":"","status":582,"detail":"","code":"INTERNAL"}
+{"title":"","status":583,"detail":"","code":"INTERNAL"}
+{"title":"","status":584,"detail":"","code":"INTERNAL"}
+{"title":"","status":585,"detail":"","code":"INTERNAL"}
+{"title":"","status":586,"detail":"","code":"INTERNAL"}
+{"title":"","status":587,"detail":"","code":"INTERNAL"}
+{"title":"","status":588,"detail":"","code":"INTERNAL"}
+{"title":"","status":589,"detail":"","code":"INTERNAL"}
+{"title":"","status":590,"detail":"","code":"INTERNAL"}
+{"title":"","status":591,"detail":"","code":"INTERNAL"}
+{"title":"","status":592,"detail":"","code":"INTERNAL"}
+{"title":"","status":593,"detail":"","code":"INTERNAL"}
+{"title":"","status":594,"detail":"","code":"INTERNAL"}
+{"title":"","status":595,"detail":"","code":"INTERNAL"}
+{"title":"","status":596,"detail":"","code":"INTERNAL"}
+{"title":"","status":597,"detail":"","code":"INTERNAL"}
+{"title":"","status":598,"detail":"","code":"INTERNAL"}
+{"title":"","status":599,"detail":"","code":"INTERNAL"}

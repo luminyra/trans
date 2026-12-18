@@ -22,6 +22,10 @@ names the module it affects when that is not the root module.
 | `trans.Guard`, `trans.NewGuard`, `trans.GuardConfig` | `client.Guard`, `client.NewGuard`, `client.GuardConfig` |
 | `trans.ErrBlocked`, `trans.DefaultMaxRedirects` | `client.ErrBlocked`, `client.DefaultMaxRedirects` |
 
+### Fixed
+
+- `sse`, `ws`: the problem details they write match `trans.WriteError` for every error status: status 499 has the title `Client Closed Request`, and `ws` uses the full status-to-code mapping instead of a subset (no status that `ws` writes today changes code). A test in each module compares them with the root module's golden file, `testdata/problem-status.golden`, so the dependency-free copies cannot drift.
+
 ## [rest 0.5.0] - 2026-12-16
 
 Released as `rest/v0.5.0`.

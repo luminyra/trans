@@ -257,25 +257,42 @@ func writeProblem(w http.ResponseWriter, status int) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	text := http.StatusText(status)
+	title := text
+	if status == 499 {
+		title = "Client Closed Request" // as trans writes it
+	}
 	_ = json.MarshalWrite(w, struct {
 		Title  string `json:"title"`
 		Status int    `json:"status"`
 		Detail string `json:"detail"`
 		Code   string `json:"code"`
-	}{text, status, text, problemCode(status)})
+	}{title, status, text, problemCode(status)})
 	_, _ = io.WriteString(w, "\n")
 }
 
-// problemCode returns the gRPC code name the trans gateway uses for a
-// rejected handshake's status.
+// problemCode returns the gRPC code name that trans uses for an HTTP error
+// status. It is a copy of the root module's mapping, kept identical by
+// TestProblemMatchesTrans.
 func problemCode(status int) string {
 	switch status {
+	case http.StatusBadRequest, http.StatusUnsupportedMediaType:
+		return "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		return "UNAUTHENTICATED"
 	case http.StatusForbidden:
 		return "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusConflict:
+		return "ABORTED"
 	case http.StatusMethodNotAllowed, http.StatusNotImplemented:
 		return "UNIMPLEMENTED"
+	case http.StatusRequestEntityTooLarge, http.StatusTooManyRequests:
+		return "RESOURCE_EXHAUSTED"
 	case http.StatusServiceUnavailable:
 		return "UNAVAILABLE"
+	case http.StatusGatewayTimeout:
+		return "DEADLINE_EXCEEDED"
 	}
 	if status < 500 {
 		return "INVALID_ARGUMENT"

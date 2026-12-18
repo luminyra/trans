@@ -302,8 +302,9 @@ func (s *Server) ServeEvents(w http.ResponseWriter, r *http.Request, run func(co
 	writeProblem(w, http.StatusInternalServerError, "INTERNAL")
 }
 
-// problemCode returns the gRPC code name that the trans gateway uses for an
-// HTTP error status.
+// problemCode returns the gRPC code name that trans uses for an HTTP error
+// status. It is a copy of the root module's mapping, kept identical by
+// TestProblemMatchesTrans.
 func problemCode(status int) string {
 	switch status {
 	case http.StatusBadRequest, http.StatusUnsupportedMediaType:
@@ -345,12 +346,16 @@ func writeProblem(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	text := http.StatusText(status)
+	title := text
+	if status == 499 {
+		title = "Client Closed Request" // as trans writes it
+	}
 	_ = json.MarshalWrite(w, struct {
 		Title  string `json:"title"`
 		Status int    `json:"status"`
 		Detail string `json:"detail"`
 		Code   string `json:"code"`
-	}{text, status, text, code})
+	}{title, status, text, code})
 	_, _ = io.WriteString(w, "\n")
 }
 
