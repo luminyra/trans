@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.6.0, proto 0.3.4] - 2026-12-18
+
+Released as `rest/v0.6.0`, `proto/v0.3.4`.
+
 ### Changed
 
 - **Breaking:** `rest`: gateways call registered services through `rpc/inproc` instead of their own copy, so `rest` requires the `rpc` release that adds it. `rest.LocalAddr`, the peer address of in-process calls, is now `inproc.Addr`; the peer of a call the gateway makes for an HTTP request is still the client's address.
