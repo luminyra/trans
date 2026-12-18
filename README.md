@@ -987,7 +987,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 | --- | --- |
 | trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
 | trans/client | `Middleware`, `Chain`, `Timeout`, `Retry`, `Breaker`, `BreakerWithLimit`, `Guard`, `NewGuard`, `GuardConfig`, `ErrBlocked`, `DefaultMaxRedirects` |
-| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize` |
+| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize`, `inproc.Conn`, `inproc.NewConn`, `inproc.WithCaller`, `inproc.Addr` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
 

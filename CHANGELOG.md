@@ -22,6 +22,10 @@ names the module it affects when that is not the root module.
 | `trans.Guard`, `trans.NewGuard`, `trans.GuardConfig` | `client.Guard`, `client.NewGuard`, `client.GuardConfig` |
 | `trans.ErrBlocked`, `trans.DefaultMaxRedirects` | `client.ErrBlocked`, `client.DefaultMaxRedirects` |
 
+### Added
+
+- `rpc`: package `inproc` calls gRPC services registered in the same process, the in-process connection of `rest` gateways, which move to it once this `rpc` release is out. `inproc.NewConn` takes the `rpc.Options` whose interceptors and stats handlers calls run; the `Conn` is a `grpc.ClientConnInterface` for generated clients and a `grpc.ServiceRegistrar` for generated registration. Messages are copied, not serialized. `inproc.WithCaller` sets the peer address that a handler sees, such as an HTTP client's, and other calls report `inproc.Addr`.
+
 ### Fixed
 
 - `sse`, `ws`: the problem details they write match `trans.WriteError` for every error status: status 499 has the title `Client Closed Request`, and `ws` uses the full status-to-code mapping instead of a subset (no status that `ws` writes today changes code). A test in each module compares them with the root module's golden file, `testdata/problem-status.golden`, so the dependency-free copies cannot drift.
