@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.7.0, rpc 0.7.0, sse 0.3.1, ws 0.5.1] - 2026-12-18
+
+Released as `v0.7.0`, `rpc/v0.7.0`, `sse/v0.3.1`, `ws/v0.5.1`.
+
 ### Changed
 
 - **Breaking:** the HTTP client middleware and the SSRF guard move from `trans` to the new package `github.com/luminyra/trans/client` in the root module, so `trans` keeps the error model, problem responses, JSON helpers, server middleware and localization. Behavior and error messages are unchanged. Rename as follows:
