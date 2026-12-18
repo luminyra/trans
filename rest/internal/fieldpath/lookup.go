@@ -1,4 +1,6 @@
 // Package fieldpath resolves protobuf field paths used by HTTP bindings.
+// protoc-gen-go-trans keeps a copy in proto/internal/fieldpath, which a test
+// there keeps identical to this one.
 package fieldpath
 
 import (

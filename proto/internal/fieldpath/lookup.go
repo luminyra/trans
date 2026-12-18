@@ -1,7 +1,7 @@
 // Package fieldpath resolves protobuf field paths used by HTTP bindings.
 // It mirrors github.com/luminyra/trans/rest/internal/fieldpath, which the
 // gateway uses at registration, so that the generator does not import
-// another module's internal package; keep the two in step.
+// another module's internal package. TestMirrorsRest keeps the two in step.
 package fieldpath
 
 import (
