@@ -1,4 +1,4 @@
-package trans
+package client
 
 import (
 	"context"
@@ -205,7 +205,7 @@ func TestGuardClient(t *testing.T) {
 
 	// A blocked request is not retried.
 	retried := &http.Client{
-		Transport: ChainClient(mustGuard(t, GuardConfig{}).Transport(nil), ClientRetry(resil.Retry{Attempts: 3, OnRetry: func(int, error, time.Duration) {
+		Transport: Chain(mustGuard(t, GuardConfig{}).Transport(nil), Retry(resil.Retry{Attempts: 3, OnRetry: func(int, error, time.Duration) {
 			t.Error("blocked request retried")
 		}})),
 	}

@@ -1,4 +1,4 @@
-package trans
+package client
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luminyra/resil"
+	"github.com/luminyra/trans"
 )
 
 // script answers the round trips it receives with the given outcomes in turn,
@@ -58,7 +59,7 @@ var fast = resil.Retry{Delay: time.Microsecond, Attempts: 3}
 
 func TestChainClient(t *testing.T) {
 	var order []string
-	tag := func(name string) ClientMiddleware {
+	tag := func(name string) Middleware {
 		return func(next http.RoundTripper) http.RoundTripper {
 			return roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				order = append(order, name)
@@ -68,14 +69,14 @@ func TestChainClient(t *testing.T) {
 	}
 	s := &script{}
 	s.outcomes = append(s.outcomes, s.respond(200))
-	rt := ChainClient(s, tag("outer"), tag("inner"))
+	rt := Chain(s, tag("outer"), tag("inner"))
 	if _, err := rt.RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil)); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(order, ",") != "outer,inner" {
 		t.Errorf("order %v", order)
 	}
-	if ChainClient(nil) != http.DefaultTransport {
+	if Chain(nil) != http.DefaultTransport {
 		t.Error("nil transport is not http.DefaultTransport")
 	}
 }
@@ -154,7 +155,7 @@ func TestClientRetry(t *testing.T) {
 			}
 			r := fast
 			r.MaxDelay = time.Minute
-			resp, err := ClientRetry(r)(s).RoundTrip(req)
+			resp, err := Retry(r)(s).RoundTrip(req)
 			if int(s.calls.Load()) != tc.calls {
 				t.Errorf("%d calls, want %d", s.calls.Load(), tc.calls)
 			}
@@ -195,7 +196,7 @@ func TestClientRetryOptions(t *testing.T) {
 			return ok && e.HTTPStatus() == 500
 		}
 		r.OnRetry = func(_ int, err error, _ time.Duration) { retried = append(retried, err) }
-		resp, err := ClientRetry(r)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
+		resp, err := Retry(r)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
 		if err != nil || resp.StatusCode != 200 || len(retried) != 1 || retried[0].Error() != "HTTP 500 Internal Server Error" {
 			t.Errorf("%v %v %v", resp, err, retried)
 		}
@@ -203,7 +204,7 @@ func TestClientRetryOptions(t *testing.T) {
 	t.Run("one attempt", func(t *testing.T) {
 		s := &script{}
 		s.outcomes = append(s.outcomes, s.respond(503))
-		if resp, _ := ClientRetry(resil.Retry{Attempts: 1})(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil)); resp.StatusCode != 503 || s.calls.Load() != 1 {
+		if resp, _ := Retry(resil.Retry{Attempts: 1})(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil)); resp.StatusCode != 503 || s.calls.Load() != 1 {
 			t.Errorf("%d after %d calls", resp.StatusCode, s.calls.Load())
 		}
 	})
@@ -213,7 +214,7 @@ func TestClientRetryOptions(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
 		defer cancel()
 		req := httptest.NewRequest("GET", "http://a.example/", nil).WithContext(ctx)
-		resp, err := ClientRetry(resil.Retry{Delay: 2 * time.Hour, MaxDelay: 3 * time.Hour})(s).RoundTrip(req)
+		resp, err := Retry(resil.Retry{Delay: 2 * time.Hour, MaxDelay: 3 * time.Hour})(s).RoundTrip(req)
 		if err != nil || resp.StatusCode != 503 || s.calls.Load() != 1 {
 			t.Errorf("%v %v after %d calls", resp, err, s.calls.Load())
 		}
@@ -226,7 +227,7 @@ func TestClientRetryOptions(t *testing.T) {
 			cancel2()
 			return s2.respond(503)(r)
 		})
-		if resp, err := ClientRetry(fast)(s2).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil).WithContext(ctx2)); err != nil || resp.StatusCode != 503 {
+		if resp, err := Retry(fast)(s2).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil).WithContext(ctx2)); err != nil || resp.StatusCode != 503 {
 			t.Errorf("%v %v", resp, err)
 		}
 	})
@@ -237,7 +238,7 @@ func TestClientRetryOptions(t *testing.T) {
 		cause := errors.New("shutting down")
 		r := resil.Retry{Delay: time.Hour, OnRetry: func(int, error, time.Duration) { go cancel(cause) }}
 		req, _ := http.NewRequestWithContext(ctx, "PUT", "http://a.example/", strings.NewReader("x"))
-		_, err := ClientRetry(r)(s).RoundTrip(req)
+		_, err := Retry(r)(s).RoundTrip(req)
 		if !errors.Is(err, context.Canceled) || !errors.Is(err, cause) || !strings.Contains(err.Error(), "after 1 attempts: HTTP 503") {
 			t.Errorf("error %v", err)
 		}
@@ -250,7 +251,7 @@ func TestClientRetryOptions(t *testing.T) {
 		s.outcomes = append(s.outcomes, s.respond(503), s.respond(200))
 		req, _ := http.NewRequest("PUT", "http://a.example/", strings.NewReader("x"))
 		req.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("gone") }
-		resp, err := ClientRetry(fast)(s).RoundTrip(req)
+		resp, err := Retry(fast)(s).RoundTrip(req)
 		if err != nil || resp.StatusCode != 503 || s.calls.Load() != 1 {
 			t.Errorf("%v %v after %d calls", resp, err, s.calls.Load())
 		}
@@ -261,7 +262,7 @@ func TestClientRetryOptions(t *testing.T) {
 				t.Errorf("panic %v", p)
 			}
 		}()
-		ClientRetry(resil.Retry{Attempts: -1})
+		Retry(resil.Retry{Attempts: -1})
 	})
 }
 
@@ -290,7 +291,7 @@ func TestClientRetryHonoursRetryAfter(t *testing.T) {
 	var waits []time.Duration
 	r := resil.Retry{Delay: time.Microsecond, OnRetry: func(_ int, _ error, wait time.Duration) { waits = append(waits, wait) }}
 	start := time.Now()
-	resp, err := ClientRetry(r)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
+	resp, err := Retry(r)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
 	if err != nil || resp.StatusCode != 200 || len(waits) != 1 || waits[0] != time.Second || time.Since(start) < time.Second {
 		t.Errorf("%v %v waits %v", resp, err, waits)
 	}
@@ -304,7 +305,7 @@ func TestClientTimeout(t *testing.T) {
 			deadline, _ = r.Context().Deadline()
 			return s.respond(200)(r)
 		})
-		resp, err := ClientTimeout(0)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
+		resp, err := Timeout(0)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +324,7 @@ func TestClientTimeout(t *testing.T) {
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		}}}
-		_, err := ClientTimeout(time.Millisecond)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
+		_, err := Timeout(time.Millisecond)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil))
 		if !errors.Is(err, resil.ErrTimeout) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "timed out after 1ms") {
 			t.Errorf("error %v", err)
 		}
@@ -334,7 +335,7 @@ func TestClientTimeout(t *testing.T) {
 			cancel()
 			return nil, r.Context().Err()
 		}}}
-		_, err := ClientTimeout(time.Hour)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil).WithContext(ctx))
+		_, err := Timeout(time.Hour)(s).RoundTrip(httptest.NewRequest("GET", "http://a.example/", nil).WithContext(ctx))
 		if !errors.Is(err, context.Canceled) || errors.Is(err, resil.ErrTimeout) {
 			t.Errorf("error %v", err)
 		}
@@ -346,7 +347,7 @@ func TestClientTimeout(t *testing.T) {
 			<-r.Context().Done()
 		}))
 		defer srv.Close()
-		client := &http.Client{Transport: ChainClient(srv.Client().Transport, ClientTimeout(50*time.Millisecond))}
+		client := &http.Client{Transport: Chain(srv.Client().Transport, Timeout(50*time.Millisecond))}
 		resp, err := client.Get(srv.URL)
 		if err != nil {
 			t.Fatal(err)
@@ -372,7 +373,7 @@ func TestClientBreaker(t *testing.T) {
 		return s.respond(503)(r)
 	})
 	var states []string
-	rt := ClientBreaker(resil.BreakerConfig{Failures: 2, Cooldown: time.Hour, OnStateChange: func(_, to resil.State) { states = append(states, to.String()) }})(s)
+	rt := Breaker(resil.BreakerConfig{Failures: 2, Cooldown: time.Hour, OnStateChange: func(_, to resil.State) { states = append(states, to.String()) }})(s)
 	get := func(url string) (*http.Response, error) {
 		return rt.RoundTrip(httptest.NewRequest("GET", url, nil))
 	}
@@ -389,7 +390,7 @@ func TestClientBreaker(t *testing.T) {
 	if !errors.Is(err, resil.ErrOpen) || !errors.Is(err, resil.ErrRejected) {
 		t.Fatalf("open circuit: %v", err)
 	}
-	if p := Public(err); p.Status != 503 || err.Error() != "trans: circuit breaker is open for a.example" {
+	if p := trans.Public(err); p.Status != 503 || err.Error() != "trans: circuit breaker is open for a.example" {
 		t.Errorf("problem %+v, error %v", p, err)
 	}
 	if resp, err := get("http://b.example/ok"); err != nil || resp.StatusCode != 200 {
@@ -399,7 +400,7 @@ func TestClientBreaker(t *testing.T) {
 		t.Errorf("states %v", states)
 	}
 
-	custom := ClientBreaker(resil.BreakerConfig{Failures: 1, IsFailure: func(err error) bool {
+	custom := Breaker(resil.BreakerConfig{Failures: 1, IsFailure: func(err error) bool {
 		e, ok := errors.AsType[interface {
 			error
 			HTTPStatus() int
@@ -417,11 +418,11 @@ func TestClientBreaker(t *testing.T) {
 			t.Error("no panic")
 		}
 	}()
-	ClientBreaker(resil.BreakerConfig{Failures: -1})
+	Breaker(resil.BreakerConfig{Failures: -1})
 }
 
 func TestBreakerRetainsOpenHosts(t *testing.T) {
-	rt := ClientBreaker(resil.BreakerConfig{Failures: 1, Cooldown: time.Hour})(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+	rt := Breaker(resil.BreakerConfig{Failures: 1, Cooldown: time.Hour})(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
 	for i := 0; i <= 1024; i++ {
 		_, _ = rt.RoundTrip(httptest.NewRequest("GET", "http://h"+strconv.Itoa(i), nil))
 	}
@@ -431,7 +432,7 @@ func TestBreakerRetainsOpenHosts(t *testing.T) {
 }
 
 func TestBreakerLimitedHosts(t *testing.T) {
-	rt := ClientBreakerWithLimit(resil.BreakerConfig{Failures: 2, Cooldown: time.Hour}, 2)(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
+	rt := BreakerWithLimit(resil.BreakerConfig{Failures: 2, Cooldown: time.Hour}, 2)(roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, io.ErrUnexpectedEOF }))
 	for _, host := range []string{"a", "a", "b", "c", "b"} {
 		if _, err := rt.RoundTrip(httptest.NewRequest("GET", "http://"+host, nil)); !errors.Is(err, io.ErrUnexpectedEOF) {
 			t.Fatal(host, err)

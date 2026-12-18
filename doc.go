@@ -15,7 +15,7 @@
 // rpc.Options. [Messages] lists the keys an API's errors need, for a test.
 //
 // [Limit], [LimitKeyed], [Bulkhead], [Timeout] and [CORS] are server
-// [Middleware] that answer with the same problem details. [ClientTimeout],
-// [ClientRetry] and [ClientBreaker] wrap an http.RoundTripper for calls to
-// other services; compose them with [ChainClient].
+// [Middleware] that answer with the same problem details. The client
+// subpackage holds the outgoing counterparts, http.RoundTripper middleware
+// for calls to other services, and the Guard for user-supplied URLs.
 package trans

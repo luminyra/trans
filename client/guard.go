@@ -1,4 +1,4 @@
-package trans
+package client
 
 import (
 	"context"
@@ -17,8 +17,8 @@ import (
 )
 
 // ErrBlocked is matched by the error with which a [Guard] refuses a
-// destination. The error also matches resil.ErrRejected, so [ClientRetry]
-// does not retry it and [ClientBreaker] does not count it.
+// destination. The error also matches resil.ErrRejected, so [Retry]
+// does not retry it and [Breaker] does not count it.
 var ErrBlocked = errors.New("trans: destination blocked")
 
 // DefaultMaxRedirects is how many redirects a [Guard]'s client follows when
@@ -249,12 +249,12 @@ func (g *Guard) CheckRedirect(req *http.Request, via []*http.Request) error {
 
 // Client returns an http.Client whose transport is Transport(base) and that
 // checks redirects with CheckRedirect. Set its Timeout, or wrap its
-// Transport with [ChainClient], as for any client:
+// Transport with [Chain], as for any client:
 //
-//	guard, _ := trans.NewGuard(trans.GuardConfig{Ports: []uint16{80, 443}})
-//	client := guard.Client(nil)
-//	client.Timeout = 10 * time.Second
-//	client.Transport = trans.ChainClient(client.Transport, trans.ClientRetry(resil.Retry{}))
+//	guard, _ := client.NewGuard(client.GuardConfig{Ports: []uint16{80, 443}})
+//	c := guard.Client(nil)
+//	c.Timeout = 10 * time.Second
+//	c.Transport = client.Chain(c.Transport, client.Retry(resil.Retry{}))
 func (g *Guard) Client(base *http.Transport) *http.Client {
 	return &http.Client{Transport: g.Transport(base), CheckRedirect: g.CheckRedirect}
 }

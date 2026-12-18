@@ -1,4 +1,4 @@
-package trans
+package client
 
 import (
 	"cmp"
@@ -15,18 +15,18 @@ import (
 	"github.com/luminyra/resil"
 )
 
-// ClientMiddleware wraps an http.RoundTripper, the outgoing counterpart of
-// [Middleware].
-type ClientMiddleware = func(http.RoundTripper) http.RoundTripper
+// Middleware wraps an http.RoundTripper, the outgoing counterpart of
+// trans.Middleware.
+type Middleware = func(http.RoundTripper) http.RoundTripper
 
-// ChainClient wraps rt so that the first middleware is the outermost, like
-// [Chain]. A nil rt uses http.DefaultTransport. Use the result as an
+// Chain wraps rt so that the first middleware is the outermost, like
+// trans.Chain. A nil rt uses http.DefaultTransport. Use the result as an
 // http.Client's Transport:
 //
-//	client := &http.Client{Transport: trans.ChainClient(nil,
-//		trans.ClientRetry(resil.Retry{}), trans.ClientBreaker(resil.BreakerConfig{}),
-//		trans.ClientTimeout(2*time.Second))}
-func ChainClient(rt http.RoundTripper, middleware ...ClientMiddleware) http.RoundTripper {
+//	c := &http.Client{Transport: client.Chain(nil,
+//		client.Retry(resil.Retry{}), client.Breaker(resil.BreakerConfig{}),
+//		client.Timeout(2*time.Second))}
+func Chain(rt http.RoundTripper, middleware ...Middleware) http.RoundTripper {
 	if rt == nil {
 		rt = http.DefaultTransport
 	}
@@ -41,7 +41,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // statusError represents a response by its status, for the classification
-// functions of [ClientRetry] and [ClientBreaker].
+// functions of [Retry] and [Breaker].
 type statusError int
 
 func (e statusError) Error() string {
@@ -49,16 +49,16 @@ func (e statusError) Error() string {
 }
 func (e statusError) HTTPStatus() int { return int(e) }
 
-// ClientTimeout bounds each round trip at d, from sending the request to
+// Timeout bounds each round trip at d, from sending the request to
 // reading the end of the response body or closing it, like
 // http.Client.Timeout. A request whose context ends sooner keeps its own
 // deadline. When d runs out, the error matches resil.ErrTimeout as well as
-// context.DeadlineExceeded, so that [ClientRetry] can retry the attempt and
-// [ClientBreaker] count it, while a request its caller cancelled is
-// neither. Put it inside ClientRetry to bound each attempt, or outside to
+// context.DeadlineExceeded, so that [Retry] can retry the attempt and
+// [Breaker] count it, while a request its caller cancelled is
+// neither. Put it inside Retry to bound each attempt, or outside to
 // bound them all. A nonpositive d uses five seconds, like mw.Timeout in
 // trans/rpc/mw.
-func ClientTimeout(d time.Duration) ClientMiddleware {
+func Timeout(d time.Duration) Middleware {
 	if d <= 0 {
 		d = 5 * time.Second
 	}
@@ -120,7 +120,7 @@ func (b *timeoutBody) Close() error {
 	return err
 }
 
-// ClientRetry retries round trips that failed transiently, waiting between
+// Retry retries round trips that failed transiently, waiting between
 // attempts as r says. Only requests that can safely be sent again are
 // retried: their method is GET, HEAD, OPTIONS, TRACE, PUT or DELETE, or they
 // carry an Idempotency-Key or X-Idempotency-Key header, and they have no
@@ -132,7 +132,7 @@ func (b *timeoutBody) Close() error {
 // otherwise, set r.Retryable; it receives the transport error, or for a
 // response an error whose HTTPStatus() int method returns its status.
 // Rejections matching resil.ErrRejected, such as from an open
-// [ClientBreaker] inside, and errors marked with resil.Stop are final.
+// [Breaker] inside, and errors marked with resil.Stop are final.
 //
 // A Retry-After header in seconds or as an HTTP date replaces the backoff
 // before the next attempt. If it asks for longer than r.MaxDelay
@@ -140,8 +140,8 @@ func (b *timeoutBody) Close() error {
 // the response is returned as it is. Before a retry, the previous
 // response's body is drained, up to 64 KiB, and closed, so its connection
 // can be reused; the last response is returned unread. r.OnRetry, when set,
-// is called before each wait. ClientRetry panics if r is invalid.
-func ClientRetry(r resil.Retry) ClientMiddleware {
+// is called before each wait. Retry panics if r is invalid.
+func Retry(r resil.Retry) Middleware {
 	if err := r.Validate(); err != nil {
 		panic("trans: " + err.Error())
 	}
@@ -204,7 +204,7 @@ func ClientRetry(r resil.Retry) ClientMiddleware {
 	}
 }
 
-// transientHTTP is the default classification of ClientRetry.
+// transientHTTP is the default classification of Retry.
 func transientHTTP(err error) bool {
 	if status, ok := err.(statusError); ok {
 		switch int(status) {
@@ -290,7 +290,7 @@ func (e *retryInterrupted) Unwrap() []error {
 	return []error{e.ctx.Err(), context.Cause(e.ctx), e.last}
 }
 
-// ClientBreaker stops sending requests to a host that keeps failing, with a
+// Breaker stops sending requests to a host that keeps failing, with a
 // resil.Breaker for each host and port of the request URL, so one failing
 // dependency does not trip the others. By default a transport error and a
 // response with a 5xx status count as failures; set cfg.IsFailure to choose
@@ -302,16 +302,16 @@ func (e *retryInterrupted) Unwrap() []error {
 //
 // While the circuit is open, requests fail at once with an error that
 // matches resil.ErrOpen and whose HTTPStatus() is 503, so a handler that
-// returns it answers 503. Up to 1024 hosts are remembered in insertion order; use one per set of dependencies. ClientBreaker panics if cfg is
+// returns it answers 503. Up to 1024 hosts are remembered in insertion order; use one per set of dependencies. Breaker panics if cfg is
 // invalid.
-func ClientBreaker(cfg resil.BreakerConfig) ClientMiddleware {
-	return ClientBreakerWithLimit(cfg, 1024)
+func Breaker(cfg resil.BreakerConfig) Middleware {
+	return BreakerWithLimit(cfg, 1024)
 }
 
-// ClientBreakerWithLimit is ClientBreaker with a positive bound on retained hosts.
+// BreakerWithLimit is Breaker with a positive bound on retained hosts.
 // Only idle closed circuits can be replaced. If none is available, the new
 // host is served without retaining its circuit.
-func ClientBreakerWithLimit(cfg resil.BreakerConfig, limit int) ClientMiddleware {
+func BreakerWithLimit(cfg resil.BreakerConfig, limit int) Middleware {
 	if limit <= 0 {
 		panic("trans: invalid breaker host limit")
 	}

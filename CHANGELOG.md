@@ -8,6 +8,20 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the HTTP client middleware and the SSRF guard move from `trans` to the new package `github.com/luminyra/trans/client` in the root module, so `trans` keeps the error model, problem responses, JSON helpers, server middleware and localization. Behavior and error messages are unchanged. Rename as follows:
+
+| Previous API | New API |
+| --- | --- |
+| `trans.ClientMiddleware` | `client.Middleware` |
+| `trans.ChainClient` | `client.Chain` |
+| `trans.ClientTimeout` | `client.Timeout` |
+| `trans.ClientRetry` | `client.Retry` |
+| `trans.ClientBreaker`, `trans.ClientBreakerWithLimit` | `client.Breaker`, `client.BreakerWithLimit` |
+| `trans.Guard`, `trans.NewGuard`, `trans.GuardConfig` | `client.Guard`, `client.NewGuard`, `client.GuardConfig` |
+| `trans.ErrBlocked`, `trans.DefaultMaxRedirects` | `client.ErrBlocked`, `client.DefaultMaxRedirects` |
+
 ## [rest 0.5.0] - 2026-12-16
 
 Released as `rest/v0.5.0`.
