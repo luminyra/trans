@@ -191,6 +191,15 @@ func upgradeServer(t *testing.T, s *Server, handle func(*Conn)) string {
 func TestUpgradeEcho(t *testing.T) {
 	s := &Server{Subprotocols: []string{"echo"}, PingInterval: 10 * time.Millisecond}
 	address := upgradeServer(t, s, func(c *Conn) {
+		// After the last echo, report the first pong; the client answers
+		// pings from ReadMessage. onPong runs on this goroutine.
+		armed := false
+		c.onPong = func() {
+			if armed {
+				armed = false
+				_ = c.WriteMessage(Text, []byte("pong"))
+			}
+		}
 		for {
 			kind, data, err := c.ReadMessage()
 			if err != nil {
@@ -199,6 +208,7 @@ func TestUpgradeEcho(t *testing.T) {
 			if err := c.WriteMessage(kind, append([]byte(c.Subprotocol()+":"), data...)); err != nil {
 				return
 			}
+			armed = len(data) == 0
 		}
 	})
 	c, _, err := (&Dialer{Subprotocols: []string{"echo"}}).Dial(t.Context(), address)
@@ -216,7 +226,10 @@ func TestUpgradeEcho(t *testing.T) {
 			t.Fatalf("echo = %q, %v", data, err)
 		}
 	}
-	time.Sleep(50 * time.Millisecond) // pings are answered by ReadMessage
+	// Pings are answered by ReadMessage.
+	if _, data, err := c.ReadMessage(); err != nil || string(data) != "pong" {
+		t.Fatalf("pong report = %q, %v", data, err)
+	}
 	if err := c.WriteClose(CloseNormal, "bye"); err != nil {
 		t.Fatal(err)
 	}

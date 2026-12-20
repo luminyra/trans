@@ -84,7 +84,7 @@ func TestDirectEncodingMatchesProtoJSON(t *testing.T) {
 		wrapperspb.Int32(math.MinInt32), wrapperspb.Int32(math.MaxInt32), wrapperspb.UInt32(math.MaxUint32),
 		wrapperspb.Int64(math.MinInt64), wrapperspb.Int64(math.MaxInt64), wrapperspb.UInt64(math.MaxUint64),
 	}
-	for _, f := range []float64{0, -0.0, 1, -1.5, 1e-7, 1e-6, 123456789, 1e20, 1e21, 1.5e300, 5e-324, math.MaxFloat64, math.NaN(), math.Inf(1), math.Inf(-1)} {
+	for _, f := range []float64{0, math.Copysign(0, -1), 1, -1.5, 1e-7, 1e-6, 123456789, 1e20, 1e21, 1.5e300, 5e-324, math.MaxFloat64, math.NaN(), math.Inf(1), math.Inf(-1)} {
 		values = append(values, wrapperspb.Double(f), wrapperspb.Float(float32(f)))
 	}
 	for _, f := range []float32{1e-7, 3.4e38, 1.1, 16777217, 1e21} {

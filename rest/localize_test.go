@@ -238,11 +238,10 @@ func TestGatewayTranslator(t *testing.T) {
 	register(server.Gateway())
 
 	for name, h := range map[string]http.Handler{"Mount": mounted, "Server": server.http.Handler} {
-		detail, header := serve(h, "POST", "/orders", `{"email":"x"}`)
-		if detail != "name 为必填项; email 必须是邮箱" {
+		if detail, _ := serve(h, "POST", "/orders", `{"email":"x"}`); detail != "name 为必填项; email 必须是邮箱" {
 			t.Error(name, detail)
 		}
-		if detail, header = serve(h, "GET", "/nothing", ""); detail != "不存在" || len(header["Vary"]) != 1 {
+		if detail, header := serve(h, "GET", "/nothing", ""); detail != "不存在" || len(header["Vary"]) != 1 {
 			t.Error(name, "routing:", detail, header)
 		}
 	}

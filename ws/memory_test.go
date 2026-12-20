@@ -2,6 +2,7 @@ package ws
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -72,7 +74,7 @@ func TestIdleMemory(t *testing.T) {
 	for range n {
 		<-ready
 	}
-	time.Sleep(50 * time.Millisecond) // handlers reach ReadMessage
+	waitReading(t, n)
 	heap1, stack1 := memInUse()
 	if path := os.Getenv("WS_MEMPROFILE"); path != "" {
 		f, err := os.Create(path)
@@ -86,6 +88,31 @@ func TestIdleMemory(t *testing.T) {
 	t.Logf("about %d bytes per idle connection (heap %d, stack %d) over %d connections", heap+stack, heap, stack, n)
 	if heap+stack > 64<<10 {
 		t.Errorf("%d bytes per idle connection", heap+stack)
+	}
+}
+
+// waitReading waits until n goroutines are blocked reading in ReadMessage,
+// as the idle handlers are once they have started.
+func waitReading(t *testing.T, n int) {
+	t.Helper()
+	var stacks bytes.Buffer
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		stacks.Reset()
+		if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
+			t.Fatal(err)
+		}
+		reading := 0
+		for g := range strings.SplitSeq(stacks.String(), "\n\n") {
+			if strings.Contains(g, "[IO wait") && strings.Contains(g, ").ReadMessage(") {
+				reading++
+			}
+		}
+		if reading >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d handlers reading", reading, n)
+		}
 	}
 }
 

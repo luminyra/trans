@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -59,15 +60,17 @@ func TestRetry(t *testing.T) {
 		}
 	}
 	// The retry field also leads the comment of an idle stream.
-	s := Server{Retry: time.Second, InitialResponseDelay: time.Millisecond}
-	rw := httptest.NewRecorder()
-	s.Serve(rw, httptest.NewRequest("GET", "/events", nil), func(context.Context, Emitter) error {
-		time.Sleep(50 * time.Millisecond)
-		return nil
-	}, nil)
-	if !strings.HasPrefix(rw.Body.String(), "retry: 1000\n\n: connected\n\n") {
-		t.Fatalf("idle stream %q", rw.Body)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := Server{Retry: time.Second, InitialResponseDelay: time.Millisecond}
+		rw := httptest.NewRecorder()
+		s.Serve(rw, httptest.NewRequest("GET", "/events", nil), func(context.Context, Emitter) error {
+			time.Sleep(time.Second) // Past InitialResponseDelay.
+			return nil
+		}, nil)
+		if !strings.HasPrefix(rw.Body.String(), "retry: 1000\n\n: connected\n\n") {
+			t.Fatalf("idle stream %q", rw.Body)
+		}
+	})
 }
 
 type failAfter struct {

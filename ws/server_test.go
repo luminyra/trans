@@ -758,7 +758,12 @@ func TestPeerGone(t *testing.T) {
 	if code, _ := closeReason(fmt.Errorf("%w: %w", errPeerGone, net.ErrClosed)); code != CloseGoingAway {
 		t.Fatalf("close code %d", code)
 	}
-	time.Sleep(20 * time.Millisecond)
+	// Shutdown waits for the session to finish, including its log record.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(logs.String(), "session failed") {
 		t.Fatalf("a peer that went away was logged: %s", logs.String())
 	}

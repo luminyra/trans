@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -399,18 +400,22 @@ func TestWriteDeadlines(t *testing.T) {
 	}
 
 	// A writer waiting for the lock gives up at its deadline or on Close.
-	d := newConn(a, nil, false, 1<<20, "")
-	d.wlock <- struct{}{}
-	if err := d.writeFrame(opPing, nil, time.Now().Add(10*time.Millisecond)); err != os.ErrDeadlineExceeded {
-		t.Fatalf("locked write = %v", err)
-	}
-	done := make(chan error)
-	go func() { done <- d.writeFrame(opPing, nil, time.Time{}) }()
-	time.Sleep(10 * time.Millisecond)
-	d.Close()
-	if err := <-done; err != net.ErrClosed {
-		t.Fatalf("write after Close = %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a, b := net.Pipe()
+		defer b.Close()
+		d := newConn(a, nil, false, 1<<20, "")
+		d.wlock <- struct{}{}
+		if err := d.writeFrame(opPing, nil, time.Now().Add(10*time.Millisecond)); err != os.ErrDeadlineExceeded {
+			t.Fatalf("locked write = %v", err)
+		}
+		done := make(chan error)
+		go func() { done <- d.writeFrame(opPing, nil, time.Time{}) }()
+		synctest.Wait() // The writer waits for the lock.
+		d.Close()
+		if err := <-done; err != net.ErrClosed {
+			t.Fatalf("write after Close = %v", err)
+		}
+	})
 }
 
 func TestDeadlineErrorStopsWriter(t *testing.T) {

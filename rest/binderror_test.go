@@ -33,9 +33,8 @@ func boundViolation(t *testing.T, msg proto.Message, r *http.Request, body strin
 		t.Fatalf("status %v", err)
 	}
 	p := trans.Public(err)
-	for _, detail := range st.Details() {
-		bad := detail.(*errdetails.BadRequest)
-		v := bad.FieldViolations[0]
+	if details := st.Details(); len(details) > 0 {
+		v := details[0].(*errdetails.BadRequest).FieldViolations[0]
 		if p.Code != trans.InvalidArgument || p.Message != st.Message() || len(p.Details) != 1 {
 			t.Fatalf("problem %+v", p)
 		}
