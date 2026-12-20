@@ -432,6 +432,10 @@ func readLine(br *bufio.Reader, limit int64) ([]byte, error) {
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):
+			// The last line has no newline, so its own limit applies.
+			if limit > 0 && int64(len(line)) > limit {
+				return nil, newHTTPStatusError(http.StatusRequestEntityTooLarge)
+			}
 			return line, io.EOF
 		default:
 			return nil, readError(err)

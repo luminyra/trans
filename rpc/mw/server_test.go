@@ -94,6 +94,23 @@ func TestRecoverAndAuthenticate(t *testing.T) {
 	}
 }
 
+// Like Identify, Authenticate rejects more than one authorization value
+// before fn runs, even when fn accepts an anonymous call.
+func TestAuthenticateDuplicate(t *testing.T) {
+	called := false
+	auth := mw.Authenticate(func(ctx context.Context, _ string) (context.Context, error) {
+		called = true
+		return ctx, nil
+	})
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{"authorization": {"Bearer a", "Bearer b"}})
+	for _, stream := range []bool{false, true} {
+		err := serverCall(auth, stream, ctx, method, func(context.Context) error { return nil })
+		if status.Code(err) != codes.Unauthenticated || called {
+			t.Fatalf("stream=%v: %v, fn called %v", stream, err, called)
+		}
+	}
+}
+
 func TestIdentify(t *testing.T) {
 	type key struct{}
 	rejected := status.Error(codes.Unauthenticated, "bad credential")

@@ -97,7 +97,7 @@ func (e *Endpoint) SetReady(ready bool) {
 }
 
 // Start binds the socket and waits for the server to enter its accept loop.
-// A bind failure permits retry.
+// A failure to bind or serve permits retry.
 func (e *Endpoint) Start(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -123,6 +123,8 @@ func (e *Endpoint) Start(ctx context.Context) error {
 	case <-accepting.ready:
 		return nil
 	case <-e.serveDone:
+		// Serve closed the listener; forget it so that Start may retry.
+		e.listener = nil
 		return e.serveErr
 	}
 }

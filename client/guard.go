@@ -228,8 +228,10 @@ func (g *Guard) Transport(base *http.Transport) *http.Transport {
 	t := base.Clone()
 	t.Proxy = nil
 	t.DialContext = g.DialContext
+	//lint:ignore SA1019 clear the deprecated hooks too, or they would bypass the guard's dialer
 	t.Dial = nil
 	t.DialTLSContext = nil
+	//lint:ignore SA1019 clear the deprecated hooks too, or they would bypass the guard's dialer
 	t.DialTLS = nil
 	return t
 }

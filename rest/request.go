@@ -219,11 +219,10 @@ func queryEntries(desc protoreflect.MessageDescriptor, raw string, pathBound fun
 	// A message parameter would replace values bound to its own fields.
 	for field, name := range bound {
 		for parent := field; ; {
-			i := strings.LastIndexByte(parent, '.')
-			if i < 0 {
+			var ok bool
+			if parent, _, ok = strings.CutLast(parent, "."); !ok {
 				break
 			}
-			parent = parent[:i]
 			if other, ok := bound[parent]; ok {
 				return nil, newBindError(veto.Violation{Field: name, Reason: "CONFLICTS_WITH",
 					Message: "conflicts with " + other, Params: map[string]any{"other": other}})

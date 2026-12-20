@@ -106,8 +106,10 @@ func rejectRequest(w http.ResponseWriter, r *http.Request, err error, status int
 //
 // Timeout does not abandon a running handler, which must return when its
 // context ends; unlike http.TimeoutHandler, it does not buffer the response.
-// Leave long-lived streams, such as Server-Sent Events, outside it. A
-// nonpositive d leaves requests alone.
+// Leave long-lived streams, such as Server-Sent Events, outside it. Like
+// [TrustProxies], it hands the pattern that a ServeMux inside sets back to
+// the request of the middleware outside. A nonpositive d leaves requests
+// alone.
 func Timeout(d time.Duration) Middleware {
 	return func(next http.Handler) http.Handler {
 		if d <= 0 {
@@ -122,7 +124,11 @@ func Timeout(d time.Duration) Middleware {
 			// outer Recover does not answer on a connection whose reads
 			// were just cut off.
 			defer stop()
-			next.ServeHTTP(response, r.WithContext(ctx))
+			inner := r.WithContext(ctx)
+			next.ServeHTTP(response, inner)
+			// A ServeMux inside sets the pattern on the copy; hand it back
+			// to the middleware outside.
+			r.Pattern = inner.Pattern
 			stop()
 			// Ask the context, not stop, whether it ended: the handler can
 			// see Done before the AfterFunc has started, and stop then still

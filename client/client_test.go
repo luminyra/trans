@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/luminyra/resil"
@@ -441,4 +442,44 @@ func TestBreakerLimitedHosts(t *testing.T) {
 	if _, err := rt.RoundTrip(httptest.NewRequest("GET", "http://a", nil)); !errors.Is(err, resil.ErrOpen) {
 		t.Fatal(err)
 	}
+}
+
+func TestTimeoutSwitchingProtocols(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			conn, rw, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+			_ = rw.Flush()
+			line, _ := rw.ReadString('\n')
+			_, _ = rw.WriteString(line)
+			_ = rw.Flush()
+		}))
+		c := srv.Client()
+		c.Transport = Timeout(time.Second)(c.Transport)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "echo")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		conn, ok := resp.Body.(io.ReadWriteCloser)
+		if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
+			t.Fatalf("status %d, writable body %v", resp.StatusCode, ok)
+		}
+		time.Sleep(2 * time.Second) // The upgraded connection outlives d.
+		if _, err := io.WriteString(conn, "ping\n"); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, 5)
+		if _, err := io.ReadFull(conn, got); err != nil || string(got) != "ping\n" {
+			t.Fatalf("echo %q, %v", got, err)
+		}
+	})
 }

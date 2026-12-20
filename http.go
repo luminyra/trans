@@ -300,7 +300,7 @@ func Recover(logger *slog.Logger) Middleware {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			response := trackResponse(w)
 			if p := errs.Recover(func() { h.ServeHTTP(response, r) }); p != nil {
-				if errors.Unwrap(p) == http.ErrAbortHandler {
+				if errors.Is(p, http.ErrAbortHandler) {
 					panic(http.ErrAbortHandler)
 				}
 				log := logger

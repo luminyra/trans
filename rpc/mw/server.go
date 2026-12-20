@@ -151,14 +151,19 @@ func capacityError(err error) error {
 // ended, its Canceled or DeadlineExceeded status is returned. Every other
 // error maps to Unauthenticated. The status message stays generic, and the
 // returned error wraps fn's error for errors.Is and for logs, such as the
-// records of [Log].
+// records of [Log]. A request without the value reaches fn with "", and more
+// than one value fails with Unauthenticated before fn runs, as in [Identify].
 func Authenticate(fn func(context.Context, string) (context.Context, error)) Server {
 	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
 		if accessOf(method).public {
 			return next(ctx)
 		}
+		values := metadata.ValueFromIncomingContext(ctx, "authorization")
+		if len(values) > 1 {
+			return status.Error(codes.Unauthenticated, "unauthenticated")
+		}
 		var authorization string
-		if values := metadata.ValueFromIncomingContext(ctx, "authorization"); len(values) == 1 {
+		if len(values) == 1 {
 			authorization = values[0]
 		}
 		verified, err := fn(ctx, authorization)

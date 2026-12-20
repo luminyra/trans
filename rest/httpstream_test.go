@@ -595,6 +595,15 @@ func TestReadLine(t *testing.T) {
 	if line, err := readLine(br, 50); err != nil || len(line) != 50 {
 		t.Fatalf("at limit: %d, %v", len(line), err)
 	}
+	// A last line without a newline gets no extra byte.
+	br = bufio.NewReaderSize(strings.NewReader(strings.Repeat("z", 51)), 16)
+	if _, err := readLine(br, 50); status.Code(rpc.Public(err)) != codes.ResourceExhausted {
+		t.Fatalf("last line over limit: %v", err)
+	}
+	br = bufio.NewReaderSize(strings.NewReader(strings.Repeat("z", 50)), 16)
+	if line, err := readLine(br, 50); !errors.Is(err, io.EOF) || len(line) != 50 {
+		t.Fatalf("last line at limit: %d, %v", len(line), err)
+	}
 	if _, err := readLine(bufio.NewReader(io.MultiReader(bytes.NewReader([]byte("ab")), errReader{})), 0); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("read error: %v", err)
 	}

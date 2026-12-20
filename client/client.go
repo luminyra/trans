@@ -57,7 +57,9 @@ func (e statusError) HTTPStatus() int { return int(e) }
 // [Breaker] count it, while a request its caller cancelled is
 // neither. Put it inside Retry to bound each attempt, or outside to
 // bound them all. A nonpositive d uses five seconds, like mw.Timeout in
-// trans/rpc/mw.
+// trans/rpc/mw. A 101 Switching Protocols response passes through
+// unchanged: d bounds the handshake, and the upgraded connection in its
+// writable Body outlives it.
 func Timeout(d time.Duration) Middleware {
 	if d <= 0 {
 		d = 5 * time.Second
@@ -70,6 +72,12 @@ func Timeout(d time.Duration) Middleware {
 			if err != nil {
 				cancel()
 				return nil, timedOut(parent, ctx, d, err)
+			}
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				// The caller owns the upgraded connection; the transport
+				// has already detached it from the request's context.
+				cancel()
+				return resp, nil
 			}
 			resp.Body = &timeoutBody{ReadCloser: resp.Body, parent: parent, ctx: ctx, cancel: cancel, after: d}
 			return resp, nil

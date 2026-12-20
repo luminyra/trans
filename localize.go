@@ -258,8 +258,8 @@ func fieldLabel(t Translator, acceptLanguage, path string) (string, bool) {
 	if label, ok := t.Translate(acceptLanguage, "field/"+name, params); ok {
 		return label, true
 	}
-	if at := strings.LastIndexByte(name, '.'); at >= 0 {
-		return t.Translate(acceptLanguage, "field/"+name[at+1:], params)
+	if _, last, ok := strings.CutLast(name, "."); ok {
+		return t.Translate(acceptLanguage, "field/"+last, params)
 	}
 	return "", false
 }

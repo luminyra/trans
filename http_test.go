@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -331,5 +332,18 @@ func TestHandlerWriterInterfaces(t *testing.T) {
 	}).ServeHTTP(plain, httptest.NewRequest("GET", "/", nil))
 	if !strings.Contains(plain.body.String(), "NOT_FOUND") {
 		t.Fatalf("problem after empty copy = %q", &plain.body)
+	}
+}
+
+func TestRecoverWrappedAbort(t *testing.T) {
+	var logs bytes.Buffer
+	w := httptest.NewRecorder()
+	p := errs.Recover(func() {
+		Recover(slog.New(slog.NewJSONHandler(&logs, nil)))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic(fmt.Errorf("stream: %w", http.ErrAbortHandler))
+		})).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	})
+	if errors.Unwrap(p) != http.ErrAbortHandler || logs.Len() != 0 || w.Body.Len() != 0 {
+		t.Fatalf("panic %v, logs %q, body %q", p, &logs, w.Body)
 	}
 }

@@ -132,6 +132,13 @@ func TestStartStoppedServer(t *testing.T) {
 	if err := ep.Start(t.Context()); !errors.Is(err, g.ErrServerStopped) {
 		t.Fatal(err)
 	}
+	// A failed Serve leaves the endpoint unstarted, so Start may retry.
+	if addr := ep.Addr(); addr != nil {
+		t.Fatalf("address %v after a failed start", addr)
+	}
+	if err := ep.Start(t.Context()); !errors.Is(err, g.ErrServerStopped) {
+		t.Fatalf("retry: %v", err)
+	}
 }
 
 // NewEndpoint installs the interceptors from Options on the native server,

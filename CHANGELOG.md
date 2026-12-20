@@ -8,6 +8,19 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.7.1, rpc 0.7.1, rest 0.6.1] - 2026-12-20
+
+Released as `v0.7.1`, `rpc/v0.7.1`, `rest/v0.6.1`.
+
+### Fixed
+
+- `Timeout` hands the pattern that a `ServeMux` inside sets back to the request of the middleware outside, as `TrustProxies` does, so access logs and metrics outside it see `r.Pattern`.
+- `Recover` re-panics `http.ErrAbortHandler` without logging it or answering 500 when the panic wraps it, such as `fmt.Errorf("...: %w", http.ErrAbortHandler)`; only a direct wrap was recognized.
+- `client.Timeout` passes a 101 Switching Protocols response through unchanged: its body stays the writable upgraded connection, and the timeout no longer covers it.
+- `rest`: a client-streaming NDJSON body whose last line has no newline may be one byte longer than `MaxRequestBytes` no more; such a line now fails with 413 like any other line over the limit.
+- `rpc`: `mw.Authenticate` rejects a call with more than one `authorization` value with Unauthenticated before its function runs, as `mw.Identify` does; the function used to see `""`, so one that accepts anonymous calls let such a call through.
+- `rpc`: when `Endpoint.Start` binds but the server fails to serve, the endpoint forgets the listener, so `Addr` returns nil and `Start` may be retried instead of reporting that it already started.
+
 ## [rest 0.6.0, proto 0.3.4] - 2026-12-18
 
 Released as `rest/v0.6.0`, `proto/v0.3.4`.

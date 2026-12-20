@@ -184,6 +184,15 @@ func TestTimeout(t *testing.T) {
 			t.Errorf("wrote %d %s for a client that left", w.Code, w.Body)
 		}
 	})
+	t.Run("pattern", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.Handle("GET /orders/{id}", ok)
+		r := httptest.NewRequest("GET", "/orders/7", nil)
+		serve(Timeout(time.Minute)(mux), r)
+		if r.Pattern != "GET /orders/{id}" {
+			t.Errorf("outer pattern %q", r.Pattern)
+		}
+	})
 	t.Run("stalled upload", func(t *testing.T) {
 		readErr := make(chan error, 1)
 		srv := httptest.NewServer(Timeout(50 * time.Millisecond)(HandlerFunc(func(_ http.ResponseWriter, r *http.Request) error {
