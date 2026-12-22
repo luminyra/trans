@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Added
+
+- `Domain.MapCodes` returns a function that turns an application's errors into public ones by a table from `errs.Code` to the canonical code, for `mw.MapErrors`. The code becomes the reason and `errs.Public` the message; an error without a public message gets the standard text of its code, never its own.
+
 ## [0.7.1, rpc 0.7.1, rest 0.6.1] - 2026-12-20
 
 Released as `v0.7.1`, `rpc/v0.7.1`, `rest/v0.6.1`.

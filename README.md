@@ -678,6 +678,23 @@ var (
 )
 ```
 
+When the domain layer marks its errors with `errs.Code` and `errs.Public`
+instead, so that it does not import trans, give the canonical code of each
+once. `MapCodes` returns the function that translates them:
+
+```go
+var toPublic = orders.MapCodes(map[string]trans.Code{
+	"ORDER_NOT_FOUND": trans.NotFound,
+	"ORDER_CLOSED":    trans.FailedPrecondition,
+})
+
+unary, stream := mw.ServerChain(mw.Recover(logger), mw.Log(logger, mw.LogConfig{}), mw.MapErrors(toPublic))
+```
+
+The code becomes the reason and `errs.Public` the message. An error without a
+public message gets the standard text of its code, such as `Not Found`; its
+own text stays in the logs. Errors with other codes pass unchanged.
+
 The native RPC returns `NOT_FOUND` with a `google.rpc.ErrorInfo` containing
 that domain and reason. The gateway returns HTTP 404 and sets the Problem
 Details `type` to `https://orders.example.com/problems/order-not-found`.

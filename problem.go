@@ -1,6 +1,7 @@
 package trans
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -112,15 +113,13 @@ func checkedProblem(p *Problem) *Problem {
 
 // codeProblem returns the problem for code with the outermost public message.
 func codeProblem(err error, code Code) *Problem {
-	status := code.HTTPStatus()
 	message, _ := errs.Public.Outer(err)
-	if message == "" {
-		message = http.StatusText(status)
-		if message == "" {
-			message = "Canceled"
-		}
-	}
-	return &Problem{Status: status, Code: code, Message: message}
+	return &Problem{Status: code.HTTPStatus(), Code: code, Message: cmp.Or(message, statusText(code))}
+}
+
+// statusText returns the standard public message of code.
+func statusText(code Code) string {
+	return cmp.Or(http.StatusText(code.HTTPStatus()), "Canceled") // net/http has no text for 499
 }
 
 func validationProblem(err error, validation *veto.Error) *Problem {

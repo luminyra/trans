@@ -106,3 +106,24 @@ func ExampleChain() {
 	// 429 {"title":"Too Many Requests","status":429,"detail":"Too Many Requests","code":"RESOURCE_EXHAUSTED"}
 	// 200 hello 198.51.100.9
 }
+
+// Declare the canonical code of each of the application's own error codes
+// once, and pass the function to mw.MapErrors or call it before WriteError.
+func ExampleDomain_MapCodes() {
+	const orders trans.Domain = "orders.example.com"
+	toPublic := orders.MapCodes(map[string]trans.Code{
+		"ORDER_NOT_FOUND": trans.NotFound,
+		"ORDER_CLOSED":    trans.FailedPrecondition,
+	})
+
+	err := errs.New("no rows in orders_v2", errs.Code.Attr("ORDER_NOT_FOUND"), errs.Public.Attr("No such order."))
+	p := trans.Public(toPublic(err))
+	fmt.Println(p.Status, p.Reason, p.Message)
+
+	// Without a public message, the client gets the standard text.
+	p = trans.Public(toPublic(errs.New("row 7 is locked", errs.Code.Attr("ORDER_CLOSED"))))
+	fmt.Println(p.Status, p.Reason, p.Message)
+	// Output:
+	// 404 ORDER_NOT_FOUND No such order.
+	// 400 ORDER_CLOSED Bad Request
+}

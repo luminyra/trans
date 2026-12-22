@@ -1,6 +1,7 @@
 package trans
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -69,4 +70,53 @@ func (d Domain) Error(code Code, reason, message string, params ...string) error
 		attrs = append(attrs, paramNamesKey.Attr(slices.Clone(params)))
 	}
 	return errs.Sentinel(message, attrs...)
+}
+
+// MapCodes returns a function that turns an application's own errors, which
+// carry an errs.Code, into public errors of d, such as for mw.MapErrors:
+//
+//	var toPublic = orders.MapCodes(map[string]trans.Code{
+//		"ORDER_NOT_FOUND": trans.NotFound,
+//		"ORDER_CLOSED":    trans.FailedPrecondition,
+//	})
+//
+// The outermost errs.Code of an error selects the canonical code and becomes
+// the reason, its outermost errs.Public becomes the message, and its [Params]
+// are kept for translations. An error without an errs.Public message, or with
+// an empty one, gets the standard text of the code: its own text never
+// reaches the client. Errors whose code is not in codes, and nil, are
+// returned unchanged, and [Public] hides what they do not make public.
+//
+// The new error keeps the text of the original for logs, but does not wrap
+// it, so that no status, validation error or Problem method inside replaces
+// the mapped answer.
+//
+// MapCodes copies codes. Like [Reason], it panics if d or a key is invalid,
+// and if a code is OK or unknown, so call it for a package-level variable.
+func (d Domain) MapCodes(codes map[string]Code) func(error) error {
+	type answer struct {
+		message string // without an errs.Public one
+		attrs   []slog.Attr
+	}
+	answers := make(map[string]answer, len(codes))
+	for reason, code := range codes {
+		if code == OK || code >= Code(len(codeNames)) {
+			panic(fmt.Sprintf("trans: invalid code %d for reason %q", code, reason))
+		}
+		answers[reason] = answer{statusText(code), []slog.Attr{Status(code), Reason(string(d), reason)}}
+	}
+	return func(err error) error {
+		reason, _ := errs.Code.Outer(err)
+		a, ok := answers[reason]
+		if !ok {
+			return err
+		}
+		message, _ := errs.Public.Outer(err)
+		message = cmp.Or(message, a.message)
+		attrs := append(slices.Clip(a.attrs), errs.Public.Attr(message))
+		if params, ok := paramsKey.Outer(err); ok {
+			attrs = append(attrs, paramsKey.Attr(params))
+		}
+		return errs.Wrap(errs.Sentinel(message, attrs...), err.Error())
+	}
 }
