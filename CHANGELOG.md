@@ -11,6 +11,7 @@ names the module it affects when that is not the root module.
 ### Added
 
 - `Domain.MapCodes` returns a function that turns an application's errors into public ones by a table from `errs.Code` to the canonical code, for `mw.MapErrors`. The code becomes the reason and `errs.Public` the message; an error without a public message gets the standard text of its code, never its own.
+- `rpc`: the client side of a service's SDK. `DialTLS` is `Dial` with TLS by default instead of plaintext. `WithKey` returns a connection that sends a key with every call, `WithDefaultKey` one that sends it unless the call's context already carries an authorization, and `WithContext` one that prepares the context of each call with a function. `WithBearer` sets the bearer authorization of a context's calls, replacing one it carries.
 
 ## [0.7.1, rpc 0.7.1, rest 0.6.1] - 2026-12-20
 

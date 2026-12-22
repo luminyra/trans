@@ -839,6 +839,26 @@ return order, err
 
 The marking runs outside the interceptors in `ClientOptions`, so `mw.Retry`, `mw.Breaker` and `mw.Hedge` see the original status. Set `ClientOptions.TrustStatus` only for a server whose statuses your callers may see unchanged. For a connection made without `Dial`, put `mw.Upstream()` first in its chain. The errors of `mw.Bearer` and an open `mw.Breaker` are failures of your service and always reach callers as a generic `Unavailable`.
 
+### Write a service's SDK
+
+A client that sends a secret should not fall back to plaintext. `rpc.DialTLS` is `Dial` with TLS unless its `plaintext` argument is set, and wrapped connections add the credentials, so that several clients can share one connection:
+
+```go
+conn, err := rpc.DialTLS(cfg.Address, cfg.Insecure, opts)
+if err != nil {
+    return nil, err
+}
+orders := ordersv1.NewOrderServiceClient(rpc.WithDefaultKey(conn, cfg.Key)) // the key, or a user's token
+admin := ordersv1.NewAdminServiceClient(rpc.WithKey(conn, cfg.AdminKey))    // always the key
+
+// AsUser makes the calls of the context as a user, in place of the backend.
+func AsUser(ctx context.Context, accessToken string) context.Context {
+    return rpc.WithBearer(ctx, accessToken)
+}
+```
+
+`WithBearer` and `WithKey` replace the `authorization` metadata, because servers reject a call with two values. `WithDefaultKey` keeps an authorization that the context already carries. Use `WithKey` where a user's token must not change whom the call acts for. For anything else, such as signing an identity or refusing calls without a key, `rpc.WithContext` runs your function on the context of each call.
+
 ## Middleware
 
 `github.com/luminyra/trans/rpc/mw` supplies interceptor pairs. Apply them to the endpoint so browser and native requests share the chain.
@@ -1004,7 +1024,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 | --- | --- |
 | trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
 | trans/client | `Middleware`, `Chain`, `Timeout`, `Retry`, `Breaker`, `BreakerWithLimit`, `Guard`, `NewGuard`, `GuardConfig`, `ErrBlocked`, `DefaultMaxRedirects` |
-| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `ClientOptions`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize`, `inproc.Conn`, `inproc.NewConn`, `inproc.WithCaller`, `inproc.Addr` |
+| rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `DialTLS`, `ClientOptions`, `WithBearer`, `WithKey`, `WithDefaultKey`, `WithContext`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize`, `inproc.Conn`, `inproc.NewConn`, `inproc.WithCaller`, `inproc.Addr` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
 | sse and ws | `sse.Server`, `ws.Server`, `ws.Stream`, `ws.BinaryStream`, `ws.CloseCoder` |
 
