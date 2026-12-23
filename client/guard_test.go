@@ -39,6 +39,7 @@ func TestGuardCheckAddr(t *testing.T) {
 		"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:0.0.0.0",
 		"::127.0.0.1", "::a00:1",
 		"64:ff9b::7f00:1", "64:ff9b::a9fe:a9fe", "64:ff9b:1::1",
+		"::ffff:0:127.0.0.1", "::ffff:0:10.0.0.1", "::ffff:0:169.254.169.254", "::ffff:0:0.0.0.0",
 		"2002:7f00:1::", "2002:a9fe:a9fe::1",
 		"2001::1", "2001:db8::1", "2001:2::1", "100::1", "fec0::1",
 	}
@@ -52,7 +53,7 @@ func TestGuardCheckAddr(t *testing.T) {
 	allowed := []string{
 		"8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.0", "172.32.0.1", "11.0.0.1",
 		"2606:4700:4700::1111", "2a00:1450:4001::200e",
-		"::ffff:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1",
+		"::ffff:8.8.8.8", "::ffff:0:8.8.8.8", "64:ff9b::808:808", "2002:808:808::1",
 	}
 	for _, s := range allowed {
 		addr := netip.AddrPortFrom(netip.MustParseAddr(s), 443)
@@ -89,6 +90,8 @@ func TestGuardAllowDenyPorts(t *testing.T) {
 		{"8.8.4.4:443", true},             // public
 		{"8.8.4.4:8080", false},           // port not listed
 		{"[64:ff9b::808:808]:443", false}, // the denied IPv4 address inside NAT64
+		{"[::ffff:0:8.8.8.8]:443", false}, // and translated
+		{"[::ffff:0:10.1.0.1]:80", true},
 	}
 	for _, c := range cases {
 		err := g.CheckAddr(netip.MustParseAddrPort(c.addr))

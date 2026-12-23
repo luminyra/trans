@@ -83,8 +83,9 @@ func (cfg GuardConfig) Validate() error {
 //     ff00::/8), documentation and benchmarking ranges, the IETF protocol
 //     assignments (192.0.0.0/24), deprecated site-local IPv6 and Teredo
 //   - IPv4 addresses written as IPv6: IPv4-mapped (::ffff:127.0.0.1),
-//     IPv4-compatible, and the IPv4 address inside a NAT64 (64:ff9b::/96)
-//     or 6to4 (2002::/16) address, checked like the IPv4 address itself
+//     IPv4-compatible, and the IPv4 address inside a NAT64 (64:ff9b::/96),
+//     IPv4-translated (::ffff:0:127.0.0.1) or 6to4 (2002::/16) address,
+//     checked like the IPv4 address itself
 //
 // Only TCP and UDP connections to IP addresses are made.
 //
@@ -286,15 +287,15 @@ func (g *Guard) blocked(ip netip.Addr) string {
 	return ""
 }
 
-// embeddedIPv4 returns the IPv4 address that a NAT64 or 6to4 address
-// carries, which is where a packet to it ends up.
+// embeddedIPv4 returns the IPv4 address that a NAT64, IPv4-translated or
+// 6to4 address carries, which is where a packet to it ends up.
 func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
 	if !ip.Is6() {
 		return netip.Addr{}, false
 	}
 	b := ip.As16()
 	switch {
-	case nat64.Contains(ip):
+	case nat64.Contains(ip), translated.Contains(ip):
 		return netip.AddrFrom4([4]byte(b[12:16])), true
 	case sixToFour.Contains(ip):
 		return netip.AddrFrom4([4]byte(b[2:6])), true
@@ -303,8 +304,9 @@ func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
 }
 
 var (
-	nat64     = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFour = netip.MustParsePrefix("2002::/16")
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	translated = netip.MustParsePrefix("::ffff:0:0:0/96")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
 )
 
 // reserved lists the special-purpose ranges, from the IANA registries, that
