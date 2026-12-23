@@ -3,6 +3,7 @@ package rest
 import (
 	"mime"
 	"net/http"
+	"strconv"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -51,13 +52,16 @@ func getHTTPBody(msg protoreflect.Message, fields []protoreflect.FieldDescriptor
 }
 
 // startRaw writes the headers of a raw response. An empty media type is sent
-// as application/octet-stream.
-func startRaw(w http.ResponseWriter, contentType string) {
+// as application/octet-stream, and a negative size leaves the length out.
+func startRaw(w http.ResponseWriter, contentType string, size int) {
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
 	h := w.Header()
 	h.Del("Content-Length")
+	if size >= 0 {
+		h.Set("Content-Length", strconv.Itoa(size))
+	}
 	h.Set("Content-Type", contentType)
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)

@@ -158,7 +158,7 @@ func (rt *httpRoute) writeResponse(g *Gateway, w http.ResponseWriter, r *http.Re
 	defer g.boundWrite(w, r)()
 	switch {
 	case rt.rawResponse:
-		startRaw(w, contentType)
+		startRaw(w, contentType, len(data))
 		_, _ = w.Write(data)
 	default:
 		writeJSON(w, http.StatusOK, data)
@@ -340,8 +340,11 @@ func parseGRPCTimeout(v string) (time.Duration, bool) {
 	return time.Duration(n) * unit, true
 }
 
+// writeJSON writes a complete response. Its length keeps the flush in
+// boundWrite from splitting it into chunks, and into two writes.
 func writeJSON(w http.ResponseWriter, statusCode int, data []byte) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(data)
 }

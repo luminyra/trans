@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/luminyra/trans"
@@ -37,14 +38,15 @@ func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	g.logError(r, httpCode, err)
 	defer g.boundWrite(w, r)()
-	w.Header().Del("Content-Length")
 	if g.translator(r) != nil && !slices.Contains(w.Header()["Vary"], "Accept-Language") {
 		w.Header().Add("Vary", "Accept-Language")
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	body = append(body, '\n')
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(httpCode)
-	_, _ = w.Write(append(body, '\n'))
+	_, _ = w.Write(body)
 }
 
 // routeKey is the context key of the matched binding's path template.

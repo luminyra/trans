@@ -17,6 +17,7 @@ names the module it affects when that is not the root module.
 
 - `rpc`: `mw.Limit`, `mw.LimitKeyed` and `mw.Bulkhead` pass on a handler's own `resil.ErrRejected`, such as an open breaker of a dependency. They reported it as `ResourceExhausted`, HTTP 429, as if this server were over its limit, and lost the cause.
 - `rest`: `Gateway.Shutdown` waits for in-process handlers that still run after their client has left, until its context ends. It returned while they were running, so the application could close the database under them. The new `inproc.Conn.Drain` in `rpc` does the waiting. A handler that ignores its canceled context now keeps Shutdown waiting, as it does `GracefulStop`.
+- `rest`: JSON, raw and error responses carry `Content-Length` and go out in one write instead of two chunks, over HTTP/1. HEAD responses carry the length of the GET response. Middleware that changes the body must remove or replace the header, as for any handler.
 
 ### Security
 

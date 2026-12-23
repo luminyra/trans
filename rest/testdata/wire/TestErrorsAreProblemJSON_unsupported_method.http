@@ -1,5 +1,6 @@
 405
 Allow: POST, PUT
+Content-Length: 97
 Content-Type: application/problem+json
 X-Content-Type-Options: nosniff
 

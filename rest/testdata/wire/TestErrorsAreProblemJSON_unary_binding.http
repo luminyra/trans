@@ -1,4 +1,5 @@
 400
+Content-Length: 100
 Content-Type: application/problem+json
 X-Content-Type-Options: nosniff
 

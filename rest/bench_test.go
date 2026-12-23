@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -418,4 +420,57 @@ func BenchmarkGRPCWeb(b *testing.B) {
 			}
 		})
 	}
+}
+
+// writeCounter counts the writes to the connections of a listener.
+type writeCounter struct {
+	net.Listener
+	writes atomic.Int64
+}
+
+func (l *writeCounter) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return countedConn{c, &l.writes}, nil
+}
+
+type countedConn struct {
+	net.Conn
+	writes *atomic.Int64
+}
+
+func (c countedConn) Write(p []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(p)
+}
+
+// serveCounted serves h on a loopback connection and counts its writes.
+func serveCounted(tb testing.TB, h http.Handler) (url string, writes *atomic.Int64) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	counter := &writeCounter{Listener: l}
+	server := &http.Server{Handler: h}
+	go server.Serve(counter)
+	tb.Cleanup(func() { server.Close() })
+	return "http://" + l.Addr().String(), &counter.writes
+}
+
+// BenchmarkUnaryHTTP includes net/http, which the benchmarks with a
+// discardWriter leave out.
+func BenchmarkUnaryHTTP(b *testing.B) {
+	url, writes := serveCounted(b, benchGateway(b, 0))
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := http.Get(url + "/v1/files/orders.proto")
+		if err != nil {
+			b.Fatal(err)
+		}
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}
+	b.ReportMetric(float64(writes.Load())/float64(b.N), "writes/op")
 }

@@ -104,7 +104,7 @@ func serverStreamBinding(pattern string, opts []HTTPOption, request, response pr
 				if err == nil {
 					contentType, _ = getHTTPBody(msg.ProtoReflect(), rt.responseFields)
 				}
-				startRaw(w, contentType)
+				startRaw(w, contentType, -1)
 			} else {
 				h := w.Header()
 				h.Del("Content-Length")
