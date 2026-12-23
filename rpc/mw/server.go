@@ -72,7 +72,16 @@ func Deadline(cfg DeadlineConfig) Server {
 
 // Limit limits the rate of incoming RPCs using l. grpc.health.v1.Health
 // methods are not limited, so probes still succeed under load.
-func Limit(l *resil.Limiter) Server { return admit(l.Do) }
+func Limit(l *resil.Limiter) Server {
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		if !healthMethod(method) {
+			if err := l.Do(ctx, admitted); err != nil {
+				return capacityError(err)
+			}
+		}
+		return next(ctx)
+	})
+}
 
 // LimitKeyed gives every caller its own rate limit with l, like [Limit].
 // key names the caller of a call to the full method name, such as its
@@ -88,11 +97,12 @@ func LimitKeyed(l *resil.KeyedLimiter, key func(ctx context.Context, method stri
 		if healthMethod(method) {
 			return next(ctx)
 		}
-		k := key(ctx, method)
-		if k == "" {
-			return next(ctx)
+		if k := key(ctx, method); k != "" {
+			if err := l.Do(ctx, k, admitted); err != nil {
+				return capacityError(err)
+			}
 		}
-		return capacityError(l.Do(ctx, k, next))
+		return next(ctx)
 	})
 }
 
@@ -113,7 +123,23 @@ func PeerIP(ctx context.Context) string {
 
 // Bulkhead limits concurrent RPC handlers using b. grpc.health.v1.Health
 // methods are not limited, so probes still succeed under load.
-func Bulkhead(b *resil.Bulkhead) Server { return admit(b.Do) }
+func Bulkhead(b *resil.Bulkhead) Server {
+	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
+		if healthMethod(method) {
+			return next(ctx)
+		}
+		// The handler's error stays apart from b's: it may be the rejection
+		// of a dependency.
+		var handlerErr error
+		if err := b.Do(ctx, func(ctx context.Context) error {
+			handlerErr = next(ctx)
+			return nil
+		}); err != nil {
+			return capacityError(err)
+		}
+		return handlerErr
+	})
+}
 
 // healthMethod reports whether method belongs to the gRPC health service,
 // which probes call and which no middleware should reject.
@@ -121,14 +147,9 @@ func healthMethod(method string) bool {
 	return strings.HasPrefix(method, "/grpc.health.v1.Health/")
 }
 
-func admit(do func(context.Context, func(context.Context) error) error) Server {
-	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
-		if healthMethod(method) {
-			return next(ctx)
-		}
-		return capacityError(do(ctx, next))
-	})
-}
+// admitted is the operation run by a limiter. The handler runs after it, so
+// that its errors are not taken for the limiter's.
+func admitted(context.Context) error { return nil }
 
 // capacityError turns a rejection by a limiter or bulkhead into
 // ResourceExhausted.

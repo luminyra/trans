@@ -279,6 +279,36 @@ func TestHealthBypassesCapacityAndDeadline(t *testing.T) {
 	}
 }
 
+// A handler that fails because a dependency's circuit is open, or because its
+// own limiter is full, is not a rejection by the middleware around it.
+func TestCapacityKeepsHandlerErrors(t *testing.T) {
+	l, err := resil.NewLimiter(resil.LimiterConfig{Rate: 1e6, Burst: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyed, err := resil.NewKeyedLimiter(resil.LimiterConfig{Rate: 1e6, Burst: 10}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := resil.NewBulkhead(resil.BulkheadConfig{MaxConcurrent: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, m := range map[string]mw.Server{
+		"Limit": mw.Limit(l), "Bulkhead": mw.Bulkhead(b),
+		"LimitKeyed": mw.LimitKeyed(keyed, func(context.Context, string) string { return "key" }),
+	} {
+		for _, stream := range []bool{false, true} {
+			for _, want := range []error{resil.ErrOpen, resil.ErrFull, resil.ErrLimited} {
+				got := serverCall(m, stream, t.Context(), method, func(context.Context) error { return want })
+				if got != want {
+					t.Errorf("%s, stream %v: handler returned %v, caller got %v", name, stream, want, got)
+				}
+			}
+		}
+	}
+}
+
 func TestCapacity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, stream := range []bool{false, true} {

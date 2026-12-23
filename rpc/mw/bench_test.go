@@ -45,3 +45,26 @@ func BenchmarkLimitKeyed(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkCapacity measures the two middlewares with one limit for all callers.
+func BenchmarkCapacity(b *testing.B) {
+	l, err := resil.NewLimiter(resil.LimiterConfig{Rate: 1e9, Burst: 1 << 30})
+	if err != nil {
+		b.Fatal(err)
+	}
+	bulkhead, err := resil.NewBulkhead(resil.BulkheadConfig{MaxConcurrent: 1})
+	if err != nil {
+		b.Fatal(err)
+	}
+	info := &grpc.UnaryServerInfo{FullMethod: "/orders.v1.OrderService/GetOrder"}
+	handle := func(context.Context, any) (any, error) { return nil, nil }
+	for name, m := range map[string]mw.Server{"Limit": mw.Limit(l), "Bulkhead": mw.Bulkhead(bulkhead)} {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := m.Unary(b.Context(), nil, info, handle); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
