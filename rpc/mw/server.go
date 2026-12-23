@@ -19,7 +19,9 @@ import (
 )
 
 // Recover logs panics with a stack trace and returns a generic Internal status.
-// A nil logger uses slog.Default.
+// A nil logger uses slog.Default. rpc.Options and rest.NewServer already
+// recover and log panics around every interceptor, so a chain for them does
+// not need it.
 func Recover(logger *slog.Logger) Server {
 	if logger == nil {
 		logger = slog.Default()

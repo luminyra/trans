@@ -288,13 +288,13 @@ func ExampleSSE() {
 
 // Use the same server middleware for native calls and the in-process gateway.
 func ExampleOptions_middleware() {
-	unary, stream := mw.ServerChain(mw.Recover(nil), mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}))
+	unary, stream := mw.ServerChain(mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}))
 	endpoint := rpc.NewEndpoint(":9090", rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream})
 	defer endpoint.Close()
 	gw := rest.Mount(endpoint, rest.Options{ForwardHeaders: []string{"X-Request-ID"}})
 	defer gw.Shutdown(context.Background())
 	fmt.Println(len(unary), len(stream))
-	// Output: 3 3
+	// Output: 2 2
 }
 
 // A gateway builds the services of a backend from its server reflection,

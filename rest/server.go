@@ -148,7 +148,7 @@ func NewServer(opts ServerOptions) *Server {
 		panic("rest: ServerOptions.Gateway must leave RPC, Propagate and Route to the server; use Middleware and Instrumentation")
 	}
 	ins := opts.Instrumentation
-	chain := append([]mw.Server{mw.Recover(opts.Logger), mw.Deadline(opts.Deadline)}, opts.Middleware...)
+	chain := append([]mw.Server{mw.Deadline(opts.Deadline)}, opts.Middleware...)
 	unary, streams := mw.ServerChain(chain...)
 	endpoint := rpc.NewEndpoint(opts.GRPCAddr, rpc.Options{
 		UnaryInterceptors: unary, StreamInterceptors: streams, StatsHandlers: slices.Clone(ins.StatsHandlers),

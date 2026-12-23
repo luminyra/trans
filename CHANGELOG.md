@@ -13,6 +13,10 @@ names the module it affects when that is not the root module.
 - `Domain.MapCodes` returns a function that turns an application's errors into public ones by a table from `errs.Code` to the canonical code, for `mw.MapErrors`. The code becomes the reason and `errs.Public` the message; an error without a public message gets the standard text of its code, never its own.
 - `rpc`: the client side of a service's SDK. `DialTLS` is `Dial` with TLS by default instead of plaintext. `WithKey` returns a connection that sends a key with every call, `WithDefaultKey` one that sends it unless the call's context already carries an authorization, and `WithContext` one that prepares the context of each call with a function. `WithBearer` sets the bearer authorization of a context's calls, replacing one it carries.
 
+### Changed
+
+- `rest`: `NewServer` no longer adds `mw.Recover`, which repeated the recovery that `rpc.Options` installs. A panic is still answered with INTERNAL and logged with `ServerOptions.Logger`; the record now reads "grpc handler panic", with `method` and `panic`, instead of "RPC handler panicked", with `rpc.method` and `err`. Update log alerts that match the old text.
+
 ### Fixed
 
 - `rpc`: `mw.Limit`, `mw.LimitKeyed` and `mw.Bulkhead` pass on a handler's own `resil.ErrRejected`, such as an open breaker of a dependency. They reported it as `ResourceExhausted`, HTTP 429, as if this server were over its limit, and lost the cause.

@@ -688,7 +688,7 @@ var toPublic = orders.MapCodes(map[string]trans.Code{
 	"ORDER_CLOSED":    trans.FailedPrecondition,
 })
 
-unary, stream := mw.ServerChain(mw.Recover(logger), mw.Log(logger, mw.LogConfig{}), mw.MapErrors(toPublic))
+unary, stream := mw.ServerChain(mw.Log(logger, mw.LogConfig{}), mw.MapErrors(toPublic))
 ```
 
 The code becomes the reason and `errs.Public` the message. An error without a
@@ -864,7 +864,7 @@ func AsUser(ctx context.Context, accessToken string) context.Context {
 `github.com/luminyra/trans/rpc/mw` supplies interceptor pairs. Apply them to the endpoint so browser and native requests share the chain.
 
 ```go
-unary, stream := mw.ServerChain(mw.Recover(logger), mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}),
+unary, stream := mw.ServerChain(mw.Propagate(), mw.Deadline(mw.DeadlineConfig{}),
     mw.Limit(limiter), mw.Bulkhead(bulkhead),
     mw.Authenticate(verifier.Authenticate), mw.Authorize(seal.RequireScopes))
 endpoint := rpc.NewEndpoint(":9090", rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream})
@@ -883,7 +883,7 @@ are public. Tenant identity comes from the verified token's `tid` claim.
 `mw.Workload` learns which service makes a call, apart from the user in `authorization`: it passes your function the TLS state the server verified, `nil` without TLS, and the `service-authorization` metadata, a service token, so pass the `Authenticate` method of a `seal/workload` identity. Its errors map to statuses as with `mw.Authenticate`.
 
 ```go
-unary, stream := mw.ServerChain(mw.Recover(logger),
+unary, stream := mw.ServerChain(
     mw.Identify(func(ctx context.Context, authorization string) (context.Context, error) {
         if authorization == "" {
             return ctx, nil // anonymous: Authorize admits it only to public methods
@@ -971,7 +971,7 @@ correlate logs with traces on these routes, wrap the router with
 - **Errors.** Errors before the response starts use `application/problem+json` with `X-Content-Type-Options: nosniff`, for example `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. See [Return errors to browsers](#return-errors-to-browsers) for which messages are shown.
 - **Media types.** A request with a JSON body must send `Content-Type: application/json` or another `+json` type, and a client stream may also send `application/x-ndjson` or `application/jsonl`; anything else, including no `Content-Type`, gets HTTP 415. Raw `HttpBody` uploads reject the form media types instead.
 - **Cross-origin requests.** Before routing, the gateway runs `http.CrossOriginProtection` and answers 403 to a cross-origin browser request with an unsafe method, so forms and `no-cors` requests from other sites do not reach the RPC, even one without a body. Set `Options.CrossOrigin` to trust other origins, or `Options.AllowCrossOrigin` when every request carries a bearer token instead of cookies.
-- **Panics.** `NewEndpoint`, `Options.ServerOptions` and in-process calls recover a panicking handler, fail only that RPC with `INTERNAL`, and log the panic and stack with `slog.Default()`.
+- **Panics.** `NewEndpoint`, `Options.ServerOptions` and in-process calls recover a panicking handler, fail only that RPC with `INTERNAL`, and log the panic and stack with `Options.Logger`, or `slog.Default()` without one. A chain for them needs no `mw.Recover`.
 - **JSON.** HTTP, SSE and WebSocket use the same ProtoJSON options: responses include fields with default values and requests ignore unknown fields.
 - **SSE.** A stream waits up to 250 ms (`sse.Server.InitialResponseDelay`) for the first event or an error before committing the response, and sends a `:` heartbeat after 15 s of silence (`HeartbeatInterval`). Errors after the stream starts end it. The response sets `X-Accel-Buffering: no`, so nginx forwards each event without buffering.
 - **WebSocket.** The server pings every 30 s (`ws.Server.PingInterval`) so proxies keep idle sessions open, and closes with 1001 a session that sends neither a message nor a pong for twice that time (`ReadTimeout`). When the inbound queue is full, reading pauses for up to 250 ms (`ws.Server.QueueWait`) before closing with 1013; messages that arrive while the stream is still opening wait for it without that limit. A `Stream` that implements `ws.BinaryStream` (a `Binary() bool` method returning true) exchanges binary messages, and an error that implements `ws.CloseCoder` with code 1007, 1008, 1011, 1013 or an application code from 4000 to 4999 closes the session with that code. An empty text message half-closes the upstream with `CloseSend`; the connection closes with 1000 once the RPC returns. An idle `ws.Conn` holds no buffers: a frame header is read into a 128-byte field of the connection, and the rest of a frame into a pooled 4 KiB buffer kept only while it holds unread bytes; frames are assembled in a pooled buffer only while they are written, still with one write per frame. The upgrade also drops the 8 KiB of hijacked `bufio` buffers that `net/http` keeps while the handler runs. A connection from `Upgrade` whose handler waits in `ReadMessage` costs about 12.6 KB of server memory (4.4 KB of heap, mostly the `http.Server`'s request, and the goroutine's 8 KB stack), down from 24.9 KB; run `go test -run TestIdleMemory -v` in `ws` to measure it.
