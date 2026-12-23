@@ -40,6 +40,15 @@ type Conn struct {
 	unary   grpc.UnaryServerInterceptor
 	stream  grpc.StreamServerInterceptor
 	stats   []stats.Handler
+
+	runningMu sync.Mutex
+	running   map[*runningCall]struct{} // streams, and unary calls that their caller has left
+}
+
+// runningCall is a call whose handler may outlive its caller.
+type runningCall struct {
+	ctx  context.Context // the caller's
+	done <-chan struct{} // closed once the handler has returned
 }
 
 type localMethod struct {
@@ -52,7 +61,7 @@ type localMethod struct {
 // interceptors and stats handlers of opts.
 func NewConn(opts rpc.Options) *Conn {
 	unary, stream := opts.Interceptors()
-	c := &Conn{unary: unary, stream: stream, stats: opts.StatsHandlers}
+	c := &Conn{unary: unary, stream: stream, stats: opts.StatsHandlers, running: make(map[*runningCall]struct{})}
 	c.methods.Store(&map[string]localMethod{})
 	return c
 }
@@ -73,6 +82,53 @@ func (c *Conn) RegisterService(desc *grpc.ServiceDesc, impl any) {
 		next[prefix+desc.Streams[i].StreamName] = localMethod{impl: impl, stream: &desc.Streams[i]}
 	}
 	c.methods.Store(&next)
+}
+
+// Drain waits until the handlers of calls whose context has ended have
+// returned, or until ctx ends, and then returns its error. A caller does not
+// wait for its handler once its context has ended, so the handler may still
+// be using a database that the program is about to close. Calls that still
+// have a live caller are not waited for: end them first. Drain does not
+// refuse new calls.
+func (c *Conn) Drain(ctx context.Context) error {
+	for {
+		call := c.abandoned()
+		if call == nil {
+			return nil
+		}
+		select {
+		case <-call.done:
+			c.forget(call)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// abandoned returns a running call whose caller has left, or nil.
+func (c *Conn) abandoned() *runningCall {
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+	for call := range c.running {
+		if call.ctx.Err() != nil {
+			return call
+		}
+	}
+	return nil
+}
+
+func (c *Conn) track(ctx context.Context, done <-chan struct{}) *runningCall {
+	call := &runningCall{ctx, done}
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+	c.running[call] = struct{}{}
+	return call
+}
+
+func (c *Conn) forget(call *runningCall) {
+	c.runningMu.Lock()
+	defer c.runningMu.Unlock()
+	delete(c.running, call)
 }
 
 // Invoke runs a unary method in-process.
@@ -97,6 +153,13 @@ func (c *Conn) Invoke(ctx context.Context, method string, args, reply any, opts 
 		select {
 		case result = <-done:
 		case <-ctx.Done():
+			returned := make(chan struct{})
+			call := c.track(ctx, returned)
+			go func() {
+				<-done
+				c.forget(call)
+				close(returned)
+			}()
 			return contextStatus(ctx)
 		}
 	}
@@ -167,8 +230,10 @@ func (c *Conn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method stri
 	s.transport.method = method
 	s.serverCtx, s.stats = startStats(serverContext(serverCtx, s), c.stats, method, m.stream.ClientStreams, m.stream.ServerStreams)
 	info := &grpc.StreamServerInfo{FullMethod: method, IsClientStream: m.stream.ClientStreams, IsServerStream: m.stream.ServerStreams}
+	call := c.track(ctx, s.done)
 	go func() {
 		defer cancel()
+		defer c.forget(call)
 		s.finish(c.stream(m.impl, (*localServerStream)(s), info, m.stream.Handler))
 	}()
 	return s, nil

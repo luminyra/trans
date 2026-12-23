@@ -808,7 +808,7 @@ The RPC client trusts the `trans-public-status` trailer to mark details as safe 
 
 ### Shut down
 
-Mark the service not ready, then call `gw.Shutdown(ctx)`: new requests get 503 with `Connection: close`, the SSE and WebSocket servers drain, HTTP server streams end with `UNAVAILABLE`, and other requests in progress finish. Then stop the HTTP server, the endpoint and shared connections. `Gateway`, `Endpoint`, `sse.Server` and `ws.Server` all implement `Shutdown(context.Context) error`.
+Mark the service not ready, then call `gw.Shutdown(ctx)`: new requests get 503 with `Connection: close`, the SSE and WebSocket servers drain, HTTP server streams end with `UNAVAILABLE`, and other requests in progress finish. It also waits for in-process handlers whose client has left and that are still running, so that the application can close its database next; `inproc.Conn.Drain` does that part alone. Then stop the HTTP server, the endpoint and shared connections. `Gateway`, `Endpoint`, `sse.Server` and `ws.Server` all implement `Shutdown(context.Context) error`.
 
 ## Call another service
 

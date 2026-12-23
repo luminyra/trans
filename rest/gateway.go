@@ -538,7 +538,8 @@ func validHeaderValue(v string) bool {
 
 // Shutdown rejects new browser requests with 503, drains the SSE and
 // WebSocket servers, ends HTTP server streams with UNAVAILABLE, and waits
-// for requests in progress until ctx expires.
+// for requests in progress until ctx expires. It also waits for in-process
+// handlers that still run after their client has left.
 // It does not stop the gRPC server or the HTTP server that mounts the
 // gateway; their owners shut them down afterwards.
 func (g *Gateway) Shutdown(ctx context.Context) error {
@@ -575,6 +576,11 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 		case <-drained:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	if g.local != nil {
+		if err := g.local.Drain(ctx); err != nil {
+			return err
 		}
 	}
 	return errors.Join(errList...)
