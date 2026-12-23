@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/luminyra/trans/rest v0.5.0
-	github.com/luminyra/trans/rpc v0.7.2-0.20261223060524-e5569cbc9a4a
+	github.com/luminyra/trans/rpc v0.8.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12

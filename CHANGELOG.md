@@ -8,9 +8,14 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.7.0] - 2026-12-23
+
+Released as `rest/v0.7.0`.
+
 ### Changed
 
 - `rest`: `NewServer` no longer adds `mw.Recover`, which repeated the recovery that `rpc.Options` installs. A panic is still answered with INTERNAL and logged with `ServerOptions.Logger`; the record now reads "grpc handler panic", with `method` and `panic`, instead of "RPC handler panicked", with `rpc.method` and `err`. Update log alerts that match the old text.
+- `rest` requires trans v0.8.0 and rpc v0.8.0.
 
 ### Fixed
 
