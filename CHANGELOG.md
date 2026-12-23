@@ -8,19 +8,30 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
-### Added
-
-- `rpc`: the client side of a service's SDK. `DialTLS` is `Dial` with TLS by default instead of plaintext. `WithKey` returns a connection that sends a key with every call, `WithDefaultKey` one that sends it unless the call's context already carries an authorization, and `WithContext` one that prepares the context of each call with a function. `WithBearer` sets the bearer authorization of a context's calls, replacing one it carries.
-
 ### Changed
 
 - `rest`: `NewServer` no longer adds `mw.Recover`, which repeated the recovery that `rpc.Options` installs. A panic is still answered with INTERNAL and logged with `ServerOptions.Logger`; the record now reads "grpc handler panic", with `method` and `panic`, instead of "RPC handler panicked", with `rpc.method` and `err`. Update log alerts that match the old text.
 
 ### Fixed
 
-- `rpc`: `mw.Limit`, `mw.LimitKeyed` and `mw.Bulkhead` pass on a handler's own `resil.ErrRejected`, such as an open breaker of a dependency. They reported it as `ResourceExhausted`, HTTP 429, as if this server were over its limit, and lost the cause.
 - `rest`: `Gateway.Shutdown` waits for in-process handlers that still run after their client has left, until its context ends. It returned while they were running, so the application could close the database under them. The new `inproc.Conn.Drain` in `rpc` does the waiting. A handler that ignores its canceled context now keeps Shutdown waiting, as it does `GracefulStop`.
 - `rest`: JSON, raw and error responses carry `Content-Length` and go out in one write instead of two chunks, over HTTP/1. HEAD responses carry the length of the GET response. Middleware that changes the body must remove or replace the header, as for any handler.
+
+## [rpc 0.8.0] - 2026-12-23
+
+Released as `rpc/v0.8.0`.
+
+### Added
+
+- `rpc`: the client side of a service's SDK. `DialTLS` is `Dial` with TLS by default instead of plaintext. `WithKey` returns a connection that sends a key with every call, `WithDefaultKey` one that sends it unless the call's context already carries an authorization, and `WithContext` one that prepares the context of each call with a function. `WithBearer` sets the bearer authorization of a context's calls, replacing one it carries.
+
+### Changed
+
+- `rpc` requires trans v0.8.0.
+
+### Fixed
+
+- `rpc`: `mw.Limit`, `mw.LimitKeyed` and `mw.Bulkhead` pass on a handler's own `resil.ErrRejected`, such as an open breaker of a dependency. They reported it as `ResourceExhausted`, HTTP 429, as if this server were over its limit, and lost the cause.
 
 ## [0.8.0] - 2026-12-23
 
