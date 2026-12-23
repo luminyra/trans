@@ -44,7 +44,13 @@ func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	body = append(body, '\n')
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if httpCode == http.StatusNoContent || httpCode == http.StatusNotModified {
+		// ErrorBody may choose a status that has no body. HTTP/2 would still
+		// announce one, and clients then report the response as cut off.
+		w.Header().Del("Content-Length")
+	} else {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	}
 	w.WriteHeader(httpCode)
 	_, _ = w.Write(body)
 }

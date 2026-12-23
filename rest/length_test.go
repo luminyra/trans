@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
+	"github.com/luminyra/trans"
 )
 
 // A response whose body is known goes out in one write with its length,
@@ -68,5 +70,30 @@ func TestUnaryContentLength(t *testing.T) {
 		server.StartTLS()
 		check(2, server.Client(), server.URL)
 		server.Close()
+	}
+}
+
+// ErrorBody may choose a status that has no body, which then has no length.
+func TestErrorStatusWithoutBody(t *testing.T) {
+	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
+		for _, http2 := range []bool{false, true} {
+			server := httptest.NewUnstartedServer(New(nil, Options{ErrorBody: func(_ *http.Request, p *trans.Problem) any {
+				p.Status = status
+				return nil
+			}}))
+			server.EnableHTTP2 = http2
+			server.StartTLS()
+			req, _ := http.NewRequestWithContext(t.Context(), "GET", server.URL+"/missing", nil)
+			res, err := server.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != status || len(body) != 0 || res.Header.Get("Content-Length") != "" {
+				t.Errorf("%s: %d %q %v %v", res.Proto, res.StatusCode, body, res.Header, err)
+			}
+			server.Close()
+		}
 	}
 }
