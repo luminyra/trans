@@ -15,6 +15,7 @@ names the module it affects when that is not the root module.
 
 ### Changed
 
+- **Breaking:** `internal/mount`, deprecated since rpc v0.3.0, is gone. rpc up to v0.2.x and rest up to v0.1.x import it: upgrade them together with this module.
 - `rest`: `NewServer` no longer adds `mw.Recover`, which repeated the recovery that `rpc.Options` installs. A panic is still answered with INTERNAL and logged with `ServerOptions.Logger`; the record now reads "grpc handler panic", with `method` and `panic`, instead of "RPC handler panicked", with `rpc.method` and `err`. Update log alerts that match the old text.
 
 ### Fixed
