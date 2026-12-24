@@ -529,7 +529,7 @@ if status.Code(err) == codes.FailedPrecondition {
 }
 ```
 
-`rpc.Public` filters native gRPC errors. The gateway calls `rpc.HTTPProblem` to convert an error for HTTP and handle any detail encoding failure. Call `rpc.HTTPProblem` directly when writing a custom HTTP adapter. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
+`rpc.Public` filters native gRPC errors. The gateway calls `rpc.HTTPProblem` to convert an error for HTTP. A detail that it cannot encode, such as one whose type only the service knows, is left out of the answer and logged at level Warn; the status, the message, the reason and the other details reach the client. Call `rpc.HTTPProblem` directly when writing a custom HTTP adapter. When `Options.Conn` reaches a server that is not an RPC endpoint configured with the error filter, the gateway cannot tell which messages are safe, so browsers get each status code with a generic message.
 
 By default the body is RFC 9457 problem details, such as `{"title":"Not Found","status":404,"detail":"order 42 not found","code":"NOT_FOUND"}`. To use your own format, set `Options.ErrorBody` and return the body; the gateway encodes it as JSON. It covers every error before the response starts: routing, binding, unary RPCs, SSE before the first event and rejected WebSocket handshakes.
 
@@ -553,7 +553,7 @@ The example imports `go.opentelemetry.io/otel/trace` and includes the ID only
 when HTTP instrumentation has provided a valid span context.
 `e.Code` is a canonical `trans.Code` with a string name such as `NOT_FOUND`. `e.Message` is the public message, and `e.Details` contains ProtoJSON details. `e.Status` starts with the mapped HTTP status and can be overridden for an existing client contract. Return `nil` to keep problem details.
 
-Handlers and middleware around the gateway, such as authentication, can answer in the same format with `gw.WriteError(w, r, err)`. An application that renders a filtered gRPC error itself can call `rpc.HTTPProblem` to obtain the mapped fields and handle detail encoding errors explicitly.
+Handlers and middleware around the gateway, such as authentication, can answer in the same format with `gw.WriteError(w, r, err)`. An application that renders a filtered gRPC error itself can call `rpc.HTTPProblem` to obtain the mapped fields, and log its error, which names the details that were left out.
 
 ### Translate error messages
 
@@ -693,7 +693,10 @@ unary, stream := mw.ServerChain(mw.Log(logger, mw.LogConfig{}), mw.MapErrors(toP
 
 The code becomes the reason and `errs.Public` the message. An error without a
 public message gets the standard text of its code, such as `Not Found`; its
-own text stays in the logs. Errors with other codes pass unchanged.
+own text stays in the logs. Errors with other codes pass unchanged. An
+error type of the application's own takes part when its `Unwrap` returns an
+`errs` error with the code; an `HTTPStatus() int` method alone gives an error
+its status, but no reason or message.
 
 The native RPC returns `NOT_FOUND` with a `google.rpc.ErrorInfo` containing
 that domain and reason. The gateway returns HTTP 404 and sets the Problem

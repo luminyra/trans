@@ -1,6 +1,6 @@
-500
-Content-Length: 98
+422
+Content-Length: 206
 Content-Type: application/problem+json
 X-Content-Type-Options: nosniff
 
-{"title":"Internal Server Error","status":500,"detail":"Internal Server Error","code":"INTERNAL"}
+{"title":"Unprocessable Entity","status":422,"detail":"order is no longer available","code":"FAILED_PRECONDITION","details":[{"@type":"type.googleapis.com/google.protobuf.StringValue","value":"order-42"}]}

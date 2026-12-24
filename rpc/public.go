@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/luminyra/errs"
@@ -46,10 +47,13 @@ func Public(err error) error {
 }
 
 // HTTPProblem filters err and converts its status to an HTTP problem.
-// It returns nil, nil when there is no failure. If a gRPC detail cannot be
-// encoded, it returns the mapped status, code and message without details,
-// along with the conversion error. The caller can use these fields in a
-// custom body or fall back to a generic problem when writing the response.
+// It returns nil, nil when there is no failure.
+//
+// A gRPC detail that cannot be encoded, such as one whose type this program
+// does not know, is left out of the problem, which is complete otherwise.
+// The error then names the types left out and why. Log it and answer with
+// the problem all the same: the client learns the status, the message and
+// the reason that the service meant.
 func HTTPProblem(err error) (*trans.Problem, error) {
 	filtered := filter(err)
 	if filtered.status.Code() == codes.OK {
@@ -211,25 +215,23 @@ func (e publicStatus) Error() string              { return e.status.Err().Error(
 func (e publicStatus) GRPCStatus() *status.Status { return e.status }
 
 func (e publicStatus) Problem() *trans.Problem {
-	p, err := e.httpProblem()
-	if err != nil {
-		return &trans.Problem{Status: http.StatusInternalServerError, Code: trans.Internal, Message: http.StatusText(http.StatusInternalServerError)}
-	}
+	p, _ := e.httpProblem()
 	return p
 }
 
+// httpProblem converts e. The error joins those of the details left out.
 func (e publicStatus) httpProblem() (*trans.Problem, error) {
 	code := trans.Code(e.status.Code())
 	p := trans.Problem{Status: code.HTTPStatus(), Code: code, Message: e.status.Message()}
 	if e.httpCode != 0 {
 		p.Status = e.httpCode
 	}
+	var omitted []error
 	for _, detail := range e.status.Proto().GetDetails() {
 		data, err := protojson.Marshal(detail)
 		if err != nil {
-			p.Details = nil
-			p.Domain, p.Reason = "", ""
-			return &p, err
+			omitted = append(omitted, fmt.Errorf("status detail %q: %w", detail.GetTypeUrl(), err))
+			continue
 		}
 		p.Details = append(p.Details, data)
 		var info errdetails.ErrorInfo
@@ -245,7 +247,7 @@ func (e publicStatus) httpProblem() (*trans.Problem, error) {
 			p.Details = append(p.Details, detail.Clone())
 		}
 	}
-	return &p, nil
+	return &p, errors.Join(omitted...)
 }
 
 // publicStatusKey marks a status that a Luminyra endpoint has filtered.

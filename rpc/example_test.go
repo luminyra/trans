@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/luminyra/disc"
-	"github.com/luminyra/errs"
 	"github.com/luminyra/resil"
-	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/rpc/mw"
 	"google.golang.org/grpc/codes"
@@ -36,9 +35,10 @@ func ExampleDial() {
 // Convert a gRPC error explicitly before rendering a custom HTTP response.
 func ExampleHTTPProblem() {
 	err := status.Error(codes.NotFound, "order not found")
-	problem, detailsErr := rpc.HTTPProblem(err)
-	if detailsErr != nil {
-		problem = trans.Public(errs.New("detail encoding failed", trans.Status(trans.Internal)))
+	problem, omitted := rpc.HTTPProblem(err)
+	if omitted != nil {
+		// The problem holds everything but these details.
+		slog.Warn("error details left out", "err", omitted)
 	}
 	if problem != nil {
 		fmt.Println(problem.Status, problem.Message)

@@ -1,13 +1,51 @@
 package mw_test
 
 import (
+	"context"
 	"crypto/tls"
 	"fmt"
 
+	"github.com/luminyra/errs"
 	"github.com/luminyra/seal"
+	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/rpc/mw"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
+
+// The domain declares its errors without trans: a stable code, and a message
+// that clients may read.
+var (
+	errOrderNotFound = errs.Sentinel("order not found", errs.Code.Attr("ORDER_NOT_FOUND"), errs.Public.Attr("No such order."))
+	errOrderClosed   = errs.Sentinel("order closed", errs.Code.Attr("ORDER_CLOSED"), errs.Public.Attr("The order is closed."))
+)
+
+// A service's RPC layer gives each error of the domain its canonical code
+// once, and its handlers return them as they are. Clients get the code of the
+// error as the reason of a google.rpc.ErrorInfo, and nothing of the text
+// around it. An application's own error type takes part when it unwraps to
+// an errs error.
+func ExampleMapErrors() {
+	const orders trans.Domain = "orders.example.com"
+	toPublic := orders.MapCodes(map[string]trans.Code{
+		"ORDER_NOT_FOUND": trans.NotFound,
+		"ORDER_CLOSED":    trans.FailedPrecondition,
+	})
+	unary, stream := mw.ServerChain(mw.MapErrors(toPublic))
+	options := rpc.Options{UnaryInterceptors: unary, StreamInterceptors: stream}
+
+	for _, failure := range []error{errOrderNotFound, errs.Wrap(errOrderClosed, "charge order 42 on shard 7")} {
+		handler := func(context.Context, any) (any, error) { return nil, failure }
+		_, err := options.UnaryInterceptors[0](context.Background(), nil, &grpc.UnaryServerInfo{}, handler)
+		st := status.Convert(rpc.Public(err)) // as the endpoint does
+		problem, _ := rpc.HTTPProblem(err)    // as the gateway does
+		fmt.Println(st.Code(), st.Message(), problem.Status, problem.Reason)
+	}
+	// Output:
+	// NotFound No such order. 404 ORDER_NOT_FOUND
+	// FailedPrecondition The order is closed. 400 ORDER_CLOSED
+}
 
 func ExampleBearer() {
 	tokens, err := seal.ClientCredentials(seal.ClientConfig{

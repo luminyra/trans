@@ -50,14 +50,11 @@ func TestErrorBodyCompatibility(t *testing.T) {
 				}
 				body := customBody{p.Status, p.Code.String(), p.Message}
 				p.Status, p.Code, p.Message = tc.status, trans.Internal, "modified"
-				if tc.name == "default_body_preserves_fields" {
-					if len(p.Details) != 1 {
-						t.Fatalf("callback received %d details, want 1", len(p.Details))
-					}
-					p.Details[0][0] = '['
-				} else if len(p.Details) != 0 {
-					t.Fatalf("callback received %d details after conversion failed", len(p.Details))
+				// The detail of an unknown type is left out, the other stays.
+				if len(p.Details) != 1 {
+					t.Fatalf("callback received %d details, want 1", len(p.Details))
 				}
+				p.Details[0][0] = '['
 				switch tc.result {
 				case "custom":
 					return body

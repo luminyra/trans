@@ -98,7 +98,7 @@ func TestPublicProblem(t *testing.T) {
 		bad := st.Proto()
 		bad.Details = append(bad.Details, &anypb.Any{TypeUrl: "example.test/unknown"})
 		p = trans.Public(Public(status.FromProto(bad).Err()))
-		if p.Status != 500 || p.Code != trans.Internal || len(p.Details) != 0 {
+		if p.Status != 404 || p.Message != "missing" || p.Reason != reason || len(p.Details) != 2 {
 			t.Fatalf("bad details = %+v", p)
 		}
 	})
@@ -124,11 +124,12 @@ func TestHTTPProblem(t *testing.T) {
 	bad.Details = append(bad.Details, &anypb.Any{TypeUrl: "example.test/unknown"})
 	original := status.FromProto(bad)
 	// A filtered error can also preserve an HTTP status with no exact
-	// canonical counterpart. It survives an explicit conversion failure.
+	// canonical counterpart. It survives a detail that is left out, as do the
+	// other details and the reason.
 	filtered := publicStatus{status: original, httpCode: http.StatusUnprocessableEntity}
 	p, err = HTTPProblem(filtered)
-	if err == nil || p.Status != 422 || p.Code != trans.InvalidArgument ||
-		p.Message != "request failed" || len(p.Details) != 0 || p.Domain != "" || p.Reason != "" {
+	if err == nil || !strings.Contains(err.Error(), "example.test/unknown") || p.Status != 422 || p.Code != trans.InvalidArgument ||
+		p.Message != "request failed" || len(p.Details) != 1 || p.Domain != "orders.example.com" || p.Reason != "ORDER_INVALID" {
 		t.Fatalf("invalid details = %+v, %v", p, err)
 	}
 

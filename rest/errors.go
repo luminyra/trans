@@ -30,7 +30,9 @@ func (e httpStatusError) HTTPStatus() int { return int(e) }
 // level Debug otherwise. A record holds the HTTP method, the path template
 // of the matched binding, the status and err, never the request body or
 // its headers. A server-streaming error after the response has started is
-// logged the same way.
+// logged the same way. A status detail that the gateway cannot encode, such
+// as one of a type it does not know, is left out of the response and logged
+// at level Warn.
 func (g *Gateway) WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	httpCode, contentType, body, ok := g.renderError(r, err)
 	if !ok {
@@ -60,13 +62,18 @@ type routeKey struct{}
 
 // logError records an error the gateway answers with.
 func (g *Gateway) logError(r *http.Request, status int, err error) {
-	logger := slog.Default()
-	if g != nil && g.opts.RPC.Logger != nil {
-		logger = g.opts.RPC.Logger
-	}
 	level := slog.LevelDebug
 	if status >= 500 {
 		level = slog.LevelError
+	}
+	g.log(r, level, "http gateway error", slog.Int("status", status), slog.Any("error", err))
+}
+
+// log writes a record about r with the logger of Options.RPC.
+func (g *Gateway) log(r *http.Request, level slog.Level, msg string, about ...slog.Attr) {
+	logger := slog.Default()
+	if g != nil && g.opts.RPC.Logger != nil {
+		logger = g.opts.RPC.Logger
 	}
 	if r == nil {
 		r = &http.Request{} // WriteError tolerates a missing request.
@@ -79,8 +86,7 @@ func (g *Gateway) logError(r *http.Request, status int, err error) {
 	if template, ok := ctx.Value(routeKey{}).(string); ok {
 		attrs = append(attrs, slog.String("route", template))
 	}
-	attrs = append(attrs, slog.Int("status", status), slog.Any("error", err))
-	logger.LogAttrs(ctx, level, "http gateway error", attrs...)
+	logger.LogAttrs(ctx, level, msg, append(attrs, about...)...)
 }
 
 // translator returns what translates the errors of r, or nil.
@@ -108,7 +114,6 @@ func (g *Gateway) localize(r *http.Request, p *trans.Problem, err error) *trans.
 // renderError returns false when err does not represent a failure.
 func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, bool) {
 	var p *trans.Problem
-	var detailsErr error
 	_, routing := err.(httpStatusError)
 	_, binding := errors.AsType[*bindError](err)
 	if routing || binding {
@@ -117,7 +122,10 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 		// violations keep the parameters a translator needs.
 		p = trans.Public(err)
 	} else {
-		p, detailsErr = rpc.HTTPProblem(err)
+		var omitted error
+		if p, omitted = rpc.HTTPProblem(err); omitted != nil {
+			g.log(r, slog.LevelWarn, "http gateway left out error details", slog.Any("error", omitted))
+		}
 	}
 	if p == nil {
 		return 0, "", nil, false
@@ -143,13 +151,11 @@ func (g *Gateway) renderError(r *http.Request, err error) (int, string, []byte, 
 			return renderInternalProblem()
 		}
 	}
-	if detailsErr == nil {
-		data, err := p.MarshalJSON()
-		if err == nil {
-			return p.Status, "application/problem+json", data, true
-		}
+	data, encodeErr := p.MarshalJSON()
+	if encodeErr != nil {
+		return renderInternalProblem()
 	}
-	return renderInternalProblem()
+	return p.Status, "application/problem+json", data, true
 }
 
 func renderInternalProblem() (int, string, []byte, bool) {

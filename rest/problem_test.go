@@ -1,19 +1,23 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/luminyra/trans"
 	"github.com/luminyra/trans/rpc"
 	"github.com/luminyra/trans/sse"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -74,7 +78,7 @@ func TestErrorsAreProblemJSON(t *testing.T) {
 		{name: "oversized body", gateway: g, method: "POST", path: "/job", body: `"oversized"`, status: 413, rpcCode: "RESOURCE_EXHAUSTED", detail: "Request Entity Too Large", limit: true},
 		{name: "quota exhausted", gateway: g, method: "POST", path: "/job", body: `"quota"`, status: 429, rpcCode: "RESOURCE_EXHAUSTED", detail: "quota exhausted"},
 		{name: "client-side status", gateway: g, method: "POST", path: "/job", body: `"dial"`, status: 503, rpcCode: "UNAVAILABLE", detail: "Service Unavailable"},
-		{name: "unencodable details", gateway: g, method: "POST", path: "/job", body: `"bad-details"`, status: 500, rpcCode: "INTERNAL", detail: "Internal Server Error"},
+		{name: "unencodable details", gateway: g, method: "POST", path: "/job", body: `"bad-details"`, status: 400, rpcCode: "INVALID_ARGUMENT", detail: "unserializable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
@@ -97,6 +101,31 @@ func TestErrorsAreProblemJSON(t *testing.T) {
 				t.Fatalf("problem = %v, error %v, want %v", got, err, want)
 			}
 		})
+	}
+}
+
+// A refusal with a detail of a type that the gateway does not know keeps its
+// status, message and reason, and the log says what was left out.
+func TestUnknownDetailIsLeftOut(t *testing.T) {
+	st, err := status.New(codes.FailedPrecondition, "The order is closed.").WithDetails(
+		&errdetails.ErrorInfo{Domain: "orders.example.com", Reason: "ORDER_CLOSED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := st.Proto()
+	refusal.Details = slices.Insert(refusal.Details, 0, &anypb.Any{TypeUrl: "type.googleapis.com/orders.v1.Closed", Value: []byte("private")})
+	var log bytes.Buffer
+	g := New(nil, Options{RPC: rpc.Options{Logger: slog.New(slog.NewTextHandler(&log, nil))}})
+	w := httptest.NewRecorder()
+	g.WriteError(w, httptest.NewRequest("POST", "/orders/42", nil), status.FromProto(refusal).Err())
+	const want = `{"type":"https://orders.example.com/problems/order-closed","title":"Bad Request","status":400,"detail":"The order is closed.",` +
+		`"code":"FAILED_PRECONDITION","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ORDER_CLOSED","domain":"orders.example.com"}]}`
+	var got, expected any
+	if err := errors.Join(json.Unmarshal(w.Body.Bytes(), &got), json.Unmarshal([]byte(want), &expected)); err != nil || w.Code != 400 || !reflect.DeepEqual(got, expected) {
+		t.Errorf("response = %d %s, %v", w.Code, w.Body, err)
+	}
+	if out := log.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, "level=WARN") || !strings.Contains(out, "orders.v1.Closed") || strings.Contains(out, "private") {
+		t.Errorf("log = %s", out)
 	}
 }
 
