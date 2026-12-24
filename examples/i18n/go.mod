@@ -7,7 +7,7 @@ require (
 	github.com/luminyra/glot v0.1.0
 	github.com/luminyra/trans v0.8.0
 	github.com/luminyra/trans/rest v0.5.0
-	github.com/luminyra/trans/rpc v0.8.0
+	github.com/luminyra/trans/rpc v0.8.1
 	google.golang.org/grpc v1.86.0
 )
 

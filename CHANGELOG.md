@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [rest 0.7.1] - 2026-12-24
+
+Released as `rest/v0.7.1`.
+
 ### Changed
 
 - `rest` requires rpc v0.8.1.
