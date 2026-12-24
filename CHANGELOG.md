@@ -10,11 +10,19 @@ names the module it affects when that is not the root module.
 
 ### Changed
 
-- `rest` requires the `rpc` release with this fix.
+- `rest` requires rpc v0.8.1.
 
 ### Fixed
 
-- `rpc`, `rest`: a gRPC status detail that the gateway cannot encode, such as one of a type it does not know, no longer turns the whole answer into a 500 INTERNAL. The detail is left out; the status, the message, the reason and the other details reach the client, and `rest` logs what it left out at level Warn as "http gateway left out error details". `HTTPProblem` still returns an error then, but with the complete problem instead of one without details: log it rather than answering 500. `Options.ErrorBody` receives the other details too.
+- `rest`: a gRPC status detail that the gateway cannot encode, such as one of a type it does not know, no longer turns the whole answer into a 500 INTERNAL. The detail is left out; the status, the message, the reason and the other details reach the client, and `rest` logs what it left out at level Warn as "http gateway left out error details". `Options.ErrorBody` receives the other details too.
+
+## [rpc 0.8.1] - 2026-12-24
+
+Released as `rpc/v0.8.1`.
+
+### Fixed
+
+- `rpc`: `HTTPProblem` leaves out a status detail that it cannot encode, such as one of a type it does not know. It still returns an error then, but with the complete problem instead of one without details: log it rather than answering 500.
 
 ## [rest 0.7.0] - 2026-12-23
 
