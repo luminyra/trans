@@ -8,6 +8,10 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+### Changed
+
+- `client`: `Guard.CheckURL` refuses `localhost`, unless `Allow` lists loopback, and an IP address in an unusual form, such as `127.1`, `0x7f000001` or `2130706433`. They were refused only when they were dialed, which is late for a webhook URL that somebody registers.
+
 ## [rest 0.7.1] - 2026-12-24
 
 Released as `rest/v0.7.1`.

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -168,8 +169,9 @@ func (g *Guard) blockedPort(port uint16) string {
 
 // CheckURL returns an error matching [ErrBlocked] if u cannot be fetched
 // through the guard: its scheme is not http or https, it has no host, its
-// port is not allowed, or its host is a blocked IP address. A host name is
-// not resolved, since what it resolves to may change before the fetch; the
+// port is not allowed, or its host is a blocked IP address, localhost, which
+// is one, or an IP address in an unusual form such as 127.1. Another host name
+// is not resolved, since what it resolves to may change before the fetch; the
 // dialer checks the address then. Use CheckURL to reject a webhook URL when
 // it is registered, and as an early check before a fetch.
 func (g *Guard) CheckURL(u *url.URL) error {
@@ -200,12 +202,31 @@ func (g *Guard) CheckURL(u *url.URL) error {
 	if reason := g.blockedPort(port); reason != "" {
 		return &blockedError{dest: u.Redacted(), reason: reason}
 	}
-	if ip, err := netip.ParseAddr(host); err == nil {
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		name = "127.0.0.1" // which RFC 6761 has it stand for everywhere.
+	}
+	ip, err := netip.ParseAddr(name)
+	switch {
+	case err == nil:
 		if reason := g.blocked(ip); reason != "" {
 			return &blockedError{dest: u.Redacted(), reason: reason}
 		}
+	case numeric(name):
+		return &blockedError{dest: u.Redacted(), reason: "the IP address is not in its usual form"}
 	}
 	return nil
+}
+
+// numeric reports whether host ends in a number, as no host name does: it is an
+// IP address in a form that some programs read and others do not, such as
+// 127.1, 0x7f000001 or 2130706433.
+func numeric(host string) bool {
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if hex, ok := strings.CutPrefix(last, "0x"); ok {
+		return strings.Trim(hex, "0123456789abcdef") == ""
+	}
+	return strings.Trim(last, "0123456789") == ""
 }
 
 // DialContext dials address through the guard. Use it as an http.Transport's

@@ -165,9 +165,22 @@ func TestGuardCheckURL(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "secret") {
 		t.Errorf("error shows the password: %v", err)
 	}
-	// A host name is left to the dialer.
-	if err := mustGuard(t, GuardConfig{}).CheckURL(mustURL(t, "http://localhost/")); err != nil {
-		t.Errorf("CheckURL(localhost) = %v", err)
+	// What is certain to be internal, or that programs read differently, is
+	// refused before anything is dialed. Another host name is left to the dialer.
+	g = mustGuard(t, GuardConfig{})
+	for _, host := range []string{"localhost", "LOCALHOST.", "db.localhost", "127.1", "0x7f000001", "2130706433", "0", "0x7f.0.0.0x1", "10.0.0.1."} {
+		if err := g.CheckURL(mustURL(t, "http://"+host+"/")); !errors.Is(err, ErrBlocked) {
+			t.Errorf("CheckURL(%s) = %v, want blocked", host, err)
+		}
+	}
+	for _, host := range []string{"mylocalhost", "db.internal", "0x.example", "1.example.com", "8.8.8.8."} {
+		if err := g.CheckURL(mustURL(t, "http://"+host+"/")); err != nil {
+			t.Errorf("CheckURL(%s) = %v", host, err)
+		}
+	}
+	local := mustGuard(t, GuardConfig{Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}})
+	if err := local.CheckURL(mustURL(t, "http://localhost:8080/")); err != nil {
+		t.Errorf("CheckURL(localhost), allowed = %v", err)
 	}
 }
 
