@@ -174,6 +174,12 @@ func (g *Guard) blockedPort(port uint16) string {
 // is not resolved, since what it resolves to may change before the fetch; the
 // dialer checks the address then. Use CheckURL to reject a webhook URL when
 // it is registered, and as an early check before a fetch.
+//
+// It goes by how a host is written, and so refuses two that the dialer would
+// reach: localhost when Allow lists [::1] alone, and not 127.0.0.1; and a name
+// whose last label is a number, as that of an unusual IP address is, such as
+// the container stack_web.1. Allow 127.0.0.0/8 too, or write the address, for
+// the one, and use another name for the other.
 func (g *Guard) CheckURL(u *url.URL) error {
 	if u == nil {
 		return &blockedError{dest: "nil URL", reason: "no URL"}
