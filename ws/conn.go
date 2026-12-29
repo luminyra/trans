@@ -141,6 +141,7 @@ type Conn struct {
 	// onClose runs once when the connection closes.
 	onClose     func()
 	limit       int64
+	writeLimit  int64
 	subprotocol string
 
 	// Reader state, owned by the goroutine in ReadMessage.
@@ -179,7 +180,7 @@ func newConn(conn net.Conn, buffered []byte, client bool, limit int64, subprotoc
 		buffered = nil
 	}
 	return &Conn{
-		conn: conn, unread: buffered, client: client, autoReply: client, limit: limit, subprotocol: subprotocol,
+		conn: conn, unread: buffered, client: client, autoReply: client, limit: limit, writeLimit: limit, subprotocol: subprotocol,
 		controlTimeout: time.Second,
 		wlock:          make(chan struct{}, 1),
 		closed:         make(chan struct{}),
@@ -248,7 +249,7 @@ func (c *Conn) WriteMessage(kind MessageType, data []byte) error {
 	if kind != Text && kind != Binary {
 		return fmt.Errorf("websocket: invalid message type %d", kind)
 	}
-	if c.upgraded() && int64(len(data)) > c.limit {
+	if c.upgraded() && int64(len(data)) > c.writeLimit {
 		return errMessageTooBig
 	}
 	return c.writeFrame(byte(kind), data, c.deadline())
@@ -268,7 +269,7 @@ func (c *Conn) WriteMessages(kind MessageType, messages [][]byte) error {
 	}
 	if c.upgraded() {
 		for _, m := range messages {
-			if int64(len(m)) > c.limit {
+			if int64(len(m)) > c.writeLimit {
 				return errMessageTooBig
 			}
 		}

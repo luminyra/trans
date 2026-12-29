@@ -320,3 +320,37 @@ func TestUpgradeRejected(t *testing.T) {
 		t.Fatalf("rejected upgrades still counted: %v", err)
 	}
 }
+
+func TestDirectionalLimits(t *testing.T) {
+	s := &Server{MaxMessageBytes: 2, MaxWriteMessageBytes: 4}
+	address := upgradeServer(t, s, func(c *Conn) {
+		if err := c.WriteMessage(Text, []byte("12345")); !errors.Is(err, errMessageTooBig) {
+			t.Errorf("oversized write = %v", err)
+		}
+		if err := c.WriteMessages(Text, [][]byte{nil, []byte("12345")}); !errors.Is(err, errMessageTooBig) {
+			t.Errorf("oversized batch = %v", err)
+		}
+		if err := c.WriteMessages(Text, [][]byte{[]byte("1234")}); err != nil {
+			t.Error(err)
+		}
+		if _, _, err := c.ReadMessage(); !errors.Is(err, errMessageTooBig) {
+			t.Errorf("oversized read = %v", err)
+		}
+	})
+	c := connect(t, address, nil)
+	if _, data, err := c.ReadMessage(); err != nil || string(data) != "1234" {
+		t.Fatalf("batch = %q, %v", data, err)
+	}
+	if err := c.WriteMessage(Text, []byte("123")); err != nil {
+		t.Fatal(err)
+	}
+	readClose(t, c, CloseMessageTooBig)
+}
+
+func TestStreamWriteLimit(t *testing.T) {
+	s := &Server{MaxMessageBytes: 8, MaxWriteMessageBytes: 4}
+	address := serve(t, s, func(context.Context) (Stream, error) {
+		return testStream{recv: func() ([]byte, error) { return []byte("12345"), nil }}, nil
+	})
+	readClose(t, connect(t, address, nil), CloseMessageTooBig)
+}

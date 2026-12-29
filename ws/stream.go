@@ -321,7 +321,7 @@ func (s *Server) write(ctx context.Context, conn *Conn, recv func() ([]byte, err
 		if err != nil {
 			return err
 		}
-		if int64(len(data)) > s.messageLimit() {
+		if int64(len(data)) > conn.writeLimit {
 			return errMessageTooBig
 		}
 		if !binary && !utf8.Valid(data) {

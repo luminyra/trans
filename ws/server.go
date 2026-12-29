@@ -48,8 +48,11 @@ type Server struct {
 	// also works behind a proxy that terminates TLS. Supply a policy when the
 	// proxy rewrites the Host header or other origins may connect.
 	CheckOrigin func(*http.Request) bool
-	// MaxMessageBytes limits both inbound and outbound messages. Default 1 MiB.
+	// MaxMessageBytes limits inbound and, by default, outbound messages. Default 1 MiB.
 	MaxMessageBytes int64
+
+	// MaxWriteMessageBytes overrides the outbound limit when positive.
+	MaxWriteMessageBytes int64
 	// ReadTimeout bounds how long the peer may stay silent: a message or a
 	// pong resets it. Keep it above PingInterval so that pongs arrive in time.
 	// A non-positive value uses twice PingInterval, or allows idle sessions
@@ -161,7 +164,11 @@ func (s *Server) upgrade(w http.ResponseWriter, r *http.Request) (*Conn, error) 
 	if policy == nil {
 		policy = sameOrigin
 	}
-	return upgrade(w, r, handshakeHeaders(w.Header(), r, s.Subprotocols), policy, s.writeTimeout(), s.messageLimit())
+	conn, err := upgrade(w, r, handshakeHeaders(w.Header(), r, s.Subprotocols), policy, s.writeTimeout(), s.messageLimit())
+	if err == nil && s.MaxWriteMessageBytes > 0 {
+		conn.writeLimit = s.MaxWriteMessageBytes
+	}
+	return conn, err
 }
 
 // Upgrade completes the handshake for r and returns the connection, for
