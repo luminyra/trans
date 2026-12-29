@@ -8,6 +8,17 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.8.2, proto 0.3.5, rest 0.7.2, rpc 0.8.2] - 2026-12-29
+
+Released as `v0.8.2`, `proto/v0.3.5`, `rest/v0.7.2`, `rpc/v0.8.2`.
+
+### Dependencies
+
+- [`trans`](https://github.com/luminyra/trans/compare/v0.8.1...v0.8.2) updates its Go module dependencies, including `resil v0.8.1`, `veto v0.4.1`.
+- [`proto`](https://github.com/luminyra/trans/compare/proto/v0.3.4...proto/v0.3.5) updates its Go module dependencies, including `trans/rest v0.7.1`, `trans/rpc v0.8.1`.
+- [`rest`](https://github.com/luminyra/trans/compare/rest/v0.7.1...rest/v0.7.2) updates its Go module dependencies, including `resil v0.8.1`, `trans v0.8.1`, `trans/sse v0.3.1`, `veto v0.4.1`.
+- [`rpc`](https://github.com/luminyra/trans/compare/rpc/v0.8.1...rpc/v0.8.2) updates its Go module dependencies, including `disc v0.6.0`, `resil v0.8.1`, `seal v0.11.0`, `trans v0.8.1`.
+
 ## [0.8.1] - 2026-12-27
 
 Released as `v0.8.1`.
