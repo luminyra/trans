@@ -19,6 +19,37 @@ import (
 	"github.com/luminyra/errs"
 )
 
+func TestPathPrefix(t *testing.T) {
+	var builds int
+	cors := CORS(CORSConfig{AllowedOrigins: []string{"https://console.example"}})
+	h := Chain(http.NotFoundHandler(), PathPrefix("/v1/admin/", func(next http.Handler) http.Handler {
+		builds++
+		return cors(next)
+	}))
+	for _, tc := range []struct {
+		path, origin string
+		status       int
+	}{
+		{"/v1/admin", "https://console.example", 404},
+		{"/v1/adminx/", "https://console.example", 404},
+		{"/public?path=/v1/admin/", "https://console.example", 404},
+		{"/v1/admin/", "https://console.example", 204},
+		{"/v1/admin/apps", "https://other.example", 403},
+	} {
+		r := httptest.NewRequest(http.MethodOptions, tc.path, nil)
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Access-Control-Request-Method", "GET")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%s: got %d, want %d", tc.path, w.Code, tc.status)
+		}
+	}
+	if builds != 1 {
+		t.Errorf("middleware built %d times", builds)
+	}
+}
+
 func TestHandlerFunc(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.Default()

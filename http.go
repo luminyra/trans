@@ -130,17 +130,13 @@ func ReadJSON(r *http.Request, v any) error {
 	if err != nil || !(media == "application/json" || strings.Contains(media, "/") && strings.HasSuffix(media, "+json")) {
 		return requestStatus(http.StatusUnsupportedMediaType)
 	}
-	const limit = 4 << 20
-	var body []byte
-	if r.Body != nil {
-		body, err = io.ReadAll(http.MaxBytesReader(nil, r.Body, limit))
-		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-			return err
-		}
-		if err != nil {
-			return errs.Wrap(err, "read JSON request body", Status(InvalidArgument),
-				errs.Public.Attr("request body could not be read"))
-		}
+	body, err := readJSONBytes(r.Body, 0)
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		return err
+	}
+	if err != nil {
+		return errs.Wrap(err, "read JSON request body", Status(InvalidArgument),
+			errs.Public.Attr("request body could not be read"))
 	}
 	if err := json.Unmarshal(body, v); err != nil {
 		return decodeError(err)
@@ -290,6 +286,21 @@ func Chain(h http.Handler, middleware ...Middleware) http.Handler {
 		h = m(h)
 	}
 	return h
+}
+
+// PathPrefix applies middleware only when the request's URL.Path starts
+// with prefix. Include a trailing slash to match a subtree.
+func PathPrefix(prefix string, middleware Middleware) Middleware {
+	return func(next http.Handler) http.Handler {
+		wrapped := middleware(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, prefix) {
+				wrapped.ServeHTTP(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // Recover logs a handler panic with its stack and writes a 500 problem if the
