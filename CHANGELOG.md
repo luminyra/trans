@@ -8,6 +8,16 @@ names the module it affects when that is not the root module.
 
 ## [Unreleased]
 
+## [0.9.0, rpc 0.9.0, ws 0.6.0] - 2026-12-30
+
+Released as `v0.9.0`, `rpc/v0.9.0`, `ws/v0.6.0`.
+
+### Added
+
+- HTTP handlers can use `JSONBody` for bounded single-value decoding and `PathPrefix` for middleware scoped to a URL subtree.
+- RPC middleware supports service-specific unary chains and custom bulkhead rejection errors.
+- WebSocket servers can configure outbound message limits independently of inbound limits.
+
 ## [0.8.2, proto 0.3.5, rest 0.7.2, rpc 0.8.2] - 2026-12-29
 
 Released as `v0.8.2`, `proto/v0.3.5`, `rest/v0.7.2`, `rpc/v0.8.2`.

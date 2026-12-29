@@ -36,6 +36,8 @@ See [ExampleHandlerFunc](example_test.go) for both responses. `ReadJSON` accepts
 
 After decoding, `ReadJSON` calls `Validate() error` when the destination implements it. Return a validation error from veto to produce HTTP 400 with a `google.rpc.BadRequest` detail. An application reason adds `ErrorInfo` after `BadRequest`. An error with a `trans.Status` or a `Problem()` method keeps its own form; any other error, such as `errors.New("name is required")`, becomes 400 with the message "request is invalid" and stays in the returned error's chain. RPC endpoints treat errors from `Validate` the same way, and also keep a gRPC status.
 
+For endpoints with a custom media type or error envelope, `(trans.JSONBody{MaxBytes: 8192, DisallowUnknownFields: true}).Decode(r.Body, &request)` reads exactly one value using `encoding/json`. It leaves validation and error mapping to the caller. Set `UseNumber` to keep numbers in interface values as `json.Number`. The default limit is 4 MiB, including trailing whitespace. When passing a decompressor, separately limit the compressed input.
+
 ### Native gRPC
 
 Register native services on the endpoint before starting it. The endpoint publishes aggregate health after the application sets readiness.
@@ -317,6 +319,8 @@ handler := trans.Chain(mux, cors)
 ```
 
 A preflight from an admitted origin, for an admitted method and headers, gets 204 and never reaches the handler; any other preflight gets a 403 problem. Other requests always reach the handler, with the CORS headers only for admitted origins, so same-origin requests, which may carry `Origin` too, are unaffected. Every response gets `Vary: Origin`. Without `AllowedMethods` a preflight admits GET, HEAD and POST, and without `AllowedHeaders` the safelisted headers and `Content-Type`; `"*"` admits any. `"*"` as an origin cannot be combined with credentials. `CORS` panics on an invalid configuration; call `CORSConfig.Validate` first when it comes from a file. CORS controls what pages may read, not what they may send: keep `http.CrossOriginProtection` or tokens against cross-site request forgery.
+
+Use `trans.Chain(mux, trans.PathPrefix("/v1/admin/", cors))` to apply this policy only to paths starting with `/v1/admin/`. The middleware is built once and the request path stays intact.
 
 ### Call HTTP services
 
@@ -913,6 +917,13 @@ mw.MapErrors(func(err error) error {
 })
 ```
 
+Use `mw.UnaryService("/package.Service/", service, fallback, streamErr)` to give
+a unary-only service its own interceptor chain. Streams for that service fail
+with `streamErr` before entering either chain. All other services use `fallback`
+for both unary and streaming calls. Use `mw.BulkheadWithRejection` when a
+service has a specific error for calls that cannot enter the bulkhead, including
+cancellation while waiting. Errors from an admitted handler pass through.
+
 Use `mw.Skip` to exempt named methods from a specific interceptor. Unary retries require a read-only or idempotent Protobuf method and a transient status, by default only `Unavailable`; set `resil.Retry.Retryable` or `resil.Hedge.Retryable` to choose. Hedging is limited to read-only unary methods and stops at a status that is not transient. `mw.Breaker` counts `Internal`, `Unknown`, `DeadlineExceeded` and `Unavailable` unless `resil.BreakerConfig.IsFailure` is set, and counts a stream as healthy once it receives headers or a message. `mw.Retry` and `mw.Breaker` panic on an invalid configuration. The outer client timeout covers all attempts.
 
 ## Without Protobuf
@@ -945,6 +956,8 @@ mux.HandleFunc("GET /v1/orders/{id}/events", func(w http.ResponseWriter, r *http
 Use `ServeEvents` to give events a type: `emit(sse.Event{Type: "done"})` lets the page close its `EventSource` instead of reconnecting. `sse.Server.Retry` tells browsers how long to wait before reconnecting after the stream ends.
 
 ### WebSocket
+
+`ws.Server.MaxMessageBytes` limits messages in either direction to 1 MiB by default. Set `MaxWriteMessageBytes` to a positive value to override only the outbound limit for both `Serve` and `Upgrade`.
 
 ```go
 sessions := &ws.Server{}
@@ -1025,7 +1038,7 @@ Routes are indexed by their literal path prefix, so a request only tries the rou
 
 | Module | API |
 | --- | --- |
-| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
+| trans | `Code`, `Status`, `Reason`, `Domain`, `Problem`, `Public`, `WriteError`, `HandlerFunc`, `ReadJSON`, `JSONBody`, `ErrTrailingJSON`, `WriteJSON`, `Chain`, `Recover`, `TrustProxies`, `Limit`, `LimitKeyed`, `RemoteIP`, `Bulkhead`, `Timeout`, `CORS`, `CORSConfig`, `Translator`, `Params`, `Localize`, `LocalizeError`, `LocalizeProblem`, `LocalizeRequest`, `Messages` |
 | trans/client | `Middleware`, `Chain`, `Timeout`, `Retry`, `Breaker`, `BreakerWithLimit`, `Guard`, `NewGuard`, `GuardConfig`, `ErrBlocked`, `DefaultMaxRedirects` |
 | rpc | `Endpoint`, `NewEndpoint`, `Options.ServerOptions`, `Options.Interceptors`, `Dial`, `DialTLS`, `ClientOptions`, `WithBearer`, `WithKey`, `WithDefaultKey`, `WithContext`, `Public`, `HTTPProblem`, `Upstream`, `MetadataCarrier`, `LocalizeError`, `LocalizedKey`, `mw.Localize`, `inproc.Conn`, `inproc.NewConn`, `inproc.WithCaller`, `inproc.Addr` |
 | rest | `New`, `Mount`, `Gateway.Register`, `Gateway.Replace`, `Gateway.ReplaceAll`, `Gateway.Remove`, `Gateway.Conn`, `Gateway.WriteError`, `Gateway.Shutdown`, `Options`, `Service`, the binding constructors, `DynamicService`, `DynamicServices`, `ReflectFiles`, `Server`, `ServerOptions` |
