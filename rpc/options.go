@@ -1,11 +1,10 @@
 package rpc
 
 import (
-	"context"
 	"log/slog"
-	"slices"
 
 	"github.com/luminyra/trans"
+	"github.com/luminyra/trans/rpc/internal/chain"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 )
@@ -53,7 +52,7 @@ func (o Options) ServerOptions() []grpc.ServerOption {
 // dispatch handlers without a grpc.Server. Both validate requests and stream
 // messages after the interceptors in o have run.
 func (o Options) Interceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
-	return chainUnary(o.unaryInterceptors()), chainStream(o.streamInterceptors())
+	return chain.Unary(o.unaryInterceptors()), chain.Stream(o.streamInterceptors())
 }
 
 func (o Options) unaryInterceptors() []grpc.UnaryServerInterceptor {
@@ -73,26 +72,4 @@ func (o Options) streamInterceptors() []grpc.StreamServerInterceptor {
 		chain = append(chain, localizer{o.Translator, o.Logger}.stream)
 	}
 	return append(append(append(chain, r.stream), o.StreamInterceptors...), validateStream)
-}
-
-func chainUnary(interceptors []grpc.UnaryServerInterceptor) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		next := handler
-		for _, interceptor := range slices.Backward(interceptors) {
-			inner := next
-			next = func(ctx context.Context, req any) (any, error) { return interceptor(ctx, req, info, inner) }
-		}
-		return next(ctx, req)
-	}
-}
-
-func chainStream(interceptors []grpc.StreamServerInterceptor) grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		next := handler
-		for _, interceptor := range slices.Backward(interceptors) {
-			inner := next
-			next = func(srv any, ss grpc.ServerStream) error { return interceptor(srv, ss, info, inner) }
-		}
-		return next(srv, ss)
-	}
 }

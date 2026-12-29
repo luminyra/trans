@@ -126,6 +126,13 @@ func PeerIP(ctx context.Context) string {
 // Bulkhead limits concurrent RPC handlers using b. grpc.health.v1.Health
 // methods are not limited, so probes still succeed under load.
 func Bulkhead(b *resil.Bulkhead) Server {
+	return BulkheadWithRejection(b, nil)
+}
+
+// BulkheadWithRejection is like [Bulkhead], but returns rejection when the
+// handler cannot start, including when the caller cancels while waiting.
+// A nil rejection keeps the default behavior. Handler errors pass through.
+func BulkheadWithRejection(b *resil.Bulkhead, rejection error) Server {
 	return wrapServer(func(ctx context.Context, method string, _ bool, next func(context.Context) error) error {
 		if healthMethod(method) {
 			return next(ctx)
@@ -137,6 +144,9 @@ func Bulkhead(b *resil.Bulkhead) Server {
 			handlerErr = next(ctx)
 			return nil
 		}); err != nil {
+			if rejection != nil {
+				return rejection
+			}
 			return capacityError(err)
 		}
 		return handlerErr
