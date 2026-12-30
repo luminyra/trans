@@ -14,6 +14,7 @@ EXAMPLE_MODULES := examples/health examples/observability
 GOWORK ?= off
 export GOWORK
 comma := ,
+COVER_TARGETS := $(addprefix cover-,$(MODULES))
 
 # in_modules runs $(1) in every module, or in the modules listed in $(2),
 # with that module's package pattern in $$pkgs. $$local lists the
@@ -42,6 +43,7 @@ define in_modules
 endef
 
 .DEFAULT_GOAL := help
+.PHONY: $(COVER_TARGETS)
 .PHONY: help fmt fmt-check tidy vet fix test race cover bench programs example-check observability proto autobahn check clean
 
 help: ## List the available targets
@@ -51,7 +53,8 @@ fmt: ## Format all Go files
 	gofmt -w .
 
 fmt-check: ## Fail if a Go file is not formatted
-	@files="$$(gofmt -l .)"; if [ -n "$$files" ]; then echo "not formatted (run make fmt):"; echo "$$files"; exit 1; fi
+	@files="$$(gofmt -l .)" || exit 1; \
+	test -z "$$files" || { echo "Run gofmt on:"; echo "$$files"; exit 1; }
 
 tidy: ## Check each module against published versions
 	@set -eu; for module in $(MODULES) $(EXAMPLE_MODULES); do (cd "$$module" && GOWORK=off $(GO) mod tidy -diff); done
@@ -60,10 +63,11 @@ vet: ## Run go vet
 	$(call in_modules,$(GO) vet $$pkgs;)
 
 fix: ## Fail if go fix would change a file in any module (the CI gate)
-	@status=0; for mod in $$(find . -name go.mod -not -path './.git/*' | sort); do \
-		dir=$$(dirname "$$mod"); out=$$(cd "$$dir" && $(GO) fix -diff ./...) || status=1; \
-		if [ -n "$$out" ]; then printf '%s\n' "$$out"; status=1; fi; \
-	done; exit $$status
+	@test -f go.mod && find . -name go.mod -not -path './.git/*' -exec sh -c ' \
+		status=0; for mod do \
+			dir=$${mod%/*}; out=$$(cd "$$dir" && $(GO) fix -diff ./...) || status=1; \
+			if [ -n "$$out" ]; then printf "%s\n" "$$out"; status=1; fi; \
+		done; exit $$status' sh {} +
 
 test: ## Run the tests
 	$(call in_modules,$(GO) test -count=1 $$pkgs;)
@@ -72,13 +76,16 @@ race: ## Run the tests with the race detector, in random order
 	$(call in_modules,$(GO) test -race -count=1 -shuffle=on $$pkgs;)
 
 # Example programs are excluded from the library coverage threshold.
-cover: ## Fail if a module's statement coverage is below COVER_MIN
+cover: $(COVER_TARGETS) ## Fail if a module's statement coverage is below COVER_MIN
+
+$(COVER_TARGETS): cover-%:
 	$(call in_modules, \
-		cover=$$($(GO) list $$pkgs | grep -v /examples/ | paste -sd$(comma) -); \
+		$(GO) list $$pkgs > "$$tmp/packages"; \
+		cover=$$(grep -v /examples/ "$$tmp/packages" | paste -sd$(comma) -); \
+		test -n "$$cover"; \
 		$(GO) test -race -count=1 -shuffle=on -coverpkg="$$cover" -coverprofile="$$tmp/coverage.out" $$pkgs > "$$tmp/coverage.log" || { cat "$$tmp/coverage.log"; exit 1; }; \
-		total=$$($(GO) tool cover -func="$$tmp/coverage.out" | awk '/^total:/ { sub(/%/, "", $$NF); print $$NF }'); \
-		echo "coverage: $$total% (minimum $(COVER_MIN)%)"; \
-		awk -v total="$$total" -v min="$(COVER_MIN)" 'BEGIN { exit !(total >= min) }' || { echo "coverage is below $(COVER_MIN)%"; exit 1; };)
+		$(GO) tool cover -func="$$tmp/coverage.out" > "$$tmp/report"; \
+		awk -v min="$(COVER_MIN)" '/^total:/ { print "coverage: " $$NF " (minimum " min "%)"; ok = ($$NF+0 >= min) } END { exit !ok }' "$$tmp/report";,$*)
 
 bench: ## Run benchmarks (BENCH=regexp, COUNT=runs) and save them to bench.txt
 	@: > bench.txt
@@ -100,7 +107,8 @@ proto: ## Lint the annotations and check the committed descriptors
 example-check: ## Verify the runnable examples and enforce coverage
 	$(call in_modules,$(GO) vet $$pkgs && \
 		$(GO) test -race -count=1 -shuffle=on -coverpkg=./... -coverprofile="$$tmp/example.out" $$pkgs && \
-		$(GO) tool cover -func="$$tmp/example.out" | awk -v min="$(COVER_MIN)" '/^total:/ { print "coverage: " $$NF; exit !($$NF+0 >= min) }';,$(EXAMPLE_MODULES))
+		$(GO) tool cover -func="$$tmp/example.out" > "$$tmp/report" && \
+		awk -v min="$(COVER_MIN)" '/^total:/ { print "coverage: " $$NF " (minimum " min "%)"; ok = ($$NF+0 >= min) } END { exit !ok }' "$$tmp/report";,$(EXAMPLE_MODULES))
 
 observability: ## Verify the HTTP-to-gRPC trace and log example
 	$(MAKE) example-check EXAMPLE_MODULES=examples/observability

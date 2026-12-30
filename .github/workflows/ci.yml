@@ -17,5 +17,6 @@ jobs:
     # make check, plus go fix and govulncheck in every module.
     uses: luminyra/.github/.github/workflows/go.yml@main
     with:
+      check-jobs: 2
       cache: true
       buf-version: v1.76.0
