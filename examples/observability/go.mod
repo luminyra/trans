@@ -3,7 +3,7 @@ module github.com/luminyra/trans/examples/observability
 go 1.27
 
 require (
-	github.com/luminyra/obs/telemetry v0.11.0
+	github.com/luminyra/obs/telemetry v0.11.1
 	github.com/luminyra/trans/rest v0.7.1
 	github.com/luminyra/trans/rpc v0.8.1
 	go.opentelemetry.io/otel v1.48.0
@@ -26,7 +26,7 @@ require (
 	github.com/luminyra/errs v0.2.0 // indirect
 	github.com/luminyra/fp v0.3.0 // indirect
 	github.com/luminyra/obs v0.1.3 // indirect
-	github.com/luminyra/resil v0.8.1 // indirect
+	github.com/luminyra/resil v0.8.2 // indirect
 	github.com/luminyra/trans v0.8.1 // indirect
 	github.com/luminyra/veto v0.4.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
